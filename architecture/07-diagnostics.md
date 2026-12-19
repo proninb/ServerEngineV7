@@ -1,0 +1,2 @@
+# Core diagnostics
+Independent of G and SHM. Catalog, builder, formatter and compiler adapter recovered from the V6 candidate snapshot (V5 lineage). Standard containers and shared immutable string snapshots replace V6 project memory and compaction. Operation-local collection; no concurrent writes. V7 source occurrence IDs, related locations, worker merge and model error adapter remain pending. Model restored to stage 05 to remove stage 06 diagnostic ownership.

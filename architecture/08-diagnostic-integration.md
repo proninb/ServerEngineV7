@@ -1,0 +1,3 @@
+# Diagnostic integration
+
+Diagnostics remains independent of G and SHM. Project source occurrence is an optional uint32 field; zero denotes non-project diagnostics. Existing file coordinates and catalog remain compatible. Related locations render as notes. Each worker owns its collection; merge occurs after workers stop, remapping primary and related local file IDs and sharing immutable source bytes. Sort uses project source then file and coordinates, diagnostic fields and related locations. No global emit lock. Existing file paths and line indexes remain; compact storage and model error adapter are deferred. Identical paths with different snapshots require distinct source occurrences for unambiguous ordering.

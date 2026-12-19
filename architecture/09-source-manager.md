@@ -1,0 +1,3 @@
+# Source Manager 01
+
+Single immutable byte snapshot per caller-canonicalized physical File ID, loaded serially then sealed. Source occurrences own independent cursors sharing bytes. Raw lexical elements are produced on demand; token views borrow snapshot lifetime. Invalid elements emit existing diagnostic 2017 only when consumed. No G/SHM dependency. Source and scope IDs supplied by caller; no automatic project traversal. Macro expansion, directives, line splicing, Unicode identifiers, raw/prefixed literals and full C++ lexical parity are future work. No concurrent mutation of store or diagnostics. I/O exceptions are returned to caller for reporting.

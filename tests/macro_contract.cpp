@@ -1,0 +1,6 @@
+#include "server_engine/source/preprocessor.hpp"
+#include <iostream>
+using namespace se7::source;
+void check(bool b){if(!b) throw std::runtime_error("macro contract");}
+std::string run(const preprocessor_context& p,std::string s){snapshot data{1,{},std::make_shared<const std::string>(std::move(s))}; preprocessor_context::stream c(p,data); std::string out; for(;;){auto t=c.next();if(t.kind==token_kind::end)break;if(!out.empty())out+=' ';out+=t.text;}return out;}
+int main(){preprocessor_context p;p.define("TYPE","float");p.define("MEMBER","TYPE SP");check(run(p,"struct A { MEMBER; };")=="struct A { float SP ; } ;");p.define("TYPE","int");check(run(p,"MEMBER")=="int SP");p.define_function("F",{"x"},"x+x");check(run(p,"F(F(2))")=="2 + 2 + 2 + 2");p.define("ALIAS","F");check(run(p,"ALIAS(3)")=="3 + 3");p.define_function("CAT",{"a","b"},"a ## b");check(run(p,"CAT(TY,PE)")=="int");check(run(p,"CAT(,abc)")=="abc");p.define_function("STR",{"x"},"#x");check(run(p,"STR(TYPE + 1)")=="\"TYPE + 1\"");p.define("A","B");p.define("B","A");check(run(p,"A A")=="A A");p.undef("TYPE");check(run(p,"MEMBER")=="TYPE SP");bool fail=false;try{run(p,"F(1,2)");}catch(const std::runtime_error&){fail=true;}check(fail);std::cout<<"MACRO_CONTRACT_PASS\n";}

@@ -1,0 +1,2 @@
+# Declarative bindings
+G stores winning typed endpoints and source provenance. Source ID then source offset determines priority, not arrival order. Overridden bindings produce warning records. Forward object declarations are supported when endpoint ABI is known. Resolution validates all winning objects before writing SHM. Physical encoding is little-endian uint64 offset+1 (zero null), not native addresses. This is a scoped relocation representation; native mapping, derived conversions, dynamic paths, union active-member validation and parallel writes remain unimplemented.

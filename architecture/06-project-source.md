@@ -1,0 +1,3 @@
+# Project tree and source identity
+
+G owns project nodes, physical file identities and ordered source occurrences. File identity is a caller-canonicalized path. Each occurrence receives a monotonic Source ID in the supplied project traversal order; repeated physical files may have distinct occurrences and scopes. Seal the order before workers consume it. Binding precedence remains (Source ID, source offset). Zero provenance is reserved for synthetic declarations. Existing unsealed model clients remain compatible. No filesystem discovery, include traversal, concurrent mutation or persistence is implemented here.
