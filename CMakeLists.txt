@@ -44,3 +44,8 @@ add_executable(v7_source_optimization_contract tests/source_optimization_contrac
 target_include_directories(v7_source_optimization_contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(v7_source_optimization_contract PRIVATE v7_diagnostics Threads::Threads)
 add_test(NAME v7_source_optimization_contract COMMAND v7_source_optimization_contract)
+
+add_executable(v7_header_parser_contract tests/header_parser_contract.cpp)
+target_include_directories(v7_header_parser_contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(v7_header_parser_contract PRIVATE v7_diagnostics)
+add_test(NAME v7_header_parser_contract COMMAND v7_header_parser_contract)
