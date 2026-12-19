@@ -27,6 +27,8 @@ struct type { id who{}; type_kind category{}; layout abi{}; bool complete{}; std
 struct location { uint64_t offset{}, size{}; };
 struct object { id who{}, type{}; bool defined{}; location storage{}; source_ref source{}; };
 struct endpoint { id object{}; uint64_t offset{}; id type{}; };
+struct default_binding { uint64_t offset{}; id slot{}; endpoint target{}; bool relative{}; source_ref source{}; };
+struct construction_write { uint64_t offset{}; id type{}; endpoint target{}; bool relative{}; init_write value; bool copy{}; };
 struct link { endpoint from, to; source_ref source{}; };
 struct binding_warning { source_ref previous, winner; };
 struct alias { id who{}, target{}; source_ref source{}; };
@@ -46,6 +48,8 @@ struct graph {
  std::vector<link> links; std::vector<binding_warning> binding_warnings; std::vector<alias> aliases; std::vector<constant> constants;
  std::map<id,id> type_where, object_where;
  std::map<id,constructor_program> constructors;
+ std::map<id,std::vector<default_binding>> default_bindings;
+ std::map<id,std::vector<construction_write>> construction_writes;
  id intern(std::string name) { if(auto i=string_index.find(name);i!=string_index.end()) return i->second; auto n=next(strings.size()); strings.push_back(name); string_index.emplace(std::move(name),n); return n; }
  id identify(id scope,id name,kind k) { if(scope>=identities.size() || !name || name>=strings.size()) throw std::invalid_argument("identity"); identity key{scope,name,k}; if(auto i=identity_index.find(key);i!=identity_index.end()) return i->second; auto n=next(identities.size()); identities.push_back(key); identity_index.emplace(key,n); return n; }
  static id next(size_t n) { if(n>std::numeric_limits<id>::max()) throw std::overflow_error("id"); return static_cast<id>(n); }
@@ -119,7 +123,7 @@ public:
   if(defaults_locked.contains(w)) throw std::invalid_argument("defaults already used");
   validate_writes(a,writes); t.defaults=std::move(writes);
  }
- void define_object(id where,std::span<const init_write> writes={}) {
+ void define_object(id where,std::span<const init_write> writes={},std::span<const default_binding> overrides={}) {
   auto& o=G.objects.at(where); if(!where || o.defined) throw std::invalid_argument("object definition");
   auto a=ready(o.type); validate_writes(a,writes);
   // Collect only type dependencies, not a second semantic model.
@@ -129,8 +133,32 @@ public:
   apply_defaults(o.type,o.storage,0);
   for(const auto& w:writes) SHM.write(o.storage,w.offset,w.bytes);
   o.defined=true;
+  for(auto b:overrides) bind({where,b.offset,b.slot},b.target,b.source);
+  construct_defaults(where,o.type,0,overrides);
+ }
+ void set_default_construction(id w,std::vector<default_binding> bindings,std::vector<construction_write> writes={}) {
+  ready(w); if(defaults_locked.contains(w)) throw std::invalid_argument("defaults already used");
+  for(auto b:bindings){if(!contains_endpoint(w,b.offset,b.slot))throw std::invalid_argument("default slot");auto t=checked_type(b.slot);if(t.category!=type_kind::pointer&&t.category!=type_kind::reference)throw std::invalid_argument("default slot type");if(b.relative&&(!contains_endpoint(w,b.target.offset,b.target.type)||t.target!=b.target.type))throw std::invalid_argument("relative target");}
+  for(const auto& op:writes){if(checked_type(op.type).category!=type_kind::primitive||!contains_endpoint(w,op.offset,op.type))throw std::invalid_argument("construction write must be scalar member");if(!op.copy && op.value.bytes.size()!=ready(op.type).size)throw std::invalid_argument("construction write size");}
+  G.default_bindings.emplace(w,std::move(bindings));G.construction_writes.emplace(w,std::move(writes));
+ }
+ bool default_reference_ready(id w,uint64_t off=0,std::span<const default_binding> overrides={}) const {
+  const auto& t=checked_type(w);if(t.category==type_kind::reference)return std::any_of(overrides.begin(),overrides.end(),[&](auto b){return b.offset==off;});
+  std::vector<default_binding> all(overrides.begin(),overrides.end());if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){b.offset+=off;all.push_back(b);}
+  if(t.category==type_kind::array){for(uint64_t i=0;i<t.count;++i)if(!default_reference_ready(t.target,off+i*ready(t.target).size,all))return false;}
+  for(auto b:t.bases)if(!default_reference_ready(b.type,off+b.offset,all))return false;
+  for(auto m:t.members)if(!default_reference_ready(m.type,off+m.offset,all))return false;return true;
  }
 private:
+ void construct_defaults(id obj,id w,uint64_t off,std::span<const default_binding> overrides){
+  const auto& t=checked_type(w);if(t.category==type_kind::array)for(uint64_t i=0;i<t.count;++i)construct_defaults(obj,t.target,off+i*ready(t.target).size,overrides);
+  for(auto b:t.bases)construct_defaults(obj,b.type,off+b.offset,overrides);
+  if(t.category!=type_kind::union_type)for(auto m:t.members)construct_defaults(obj,m.type,off+m.offset,overrides);
+  if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){if(std::any_of(overrides.begin(),overrides.end(),[&](auto v){return v.offset==off+b.offset;}))continue;if(b.relative){b.target.object=obj;b.target.offset+=off;}bind({obj,off+b.offset,b.slot},b.target,b.source);}
+  if(auto i=G.construction_writes.find(w);i!=G.construction_writes.end())for(const auto& op:i->second){endpoint dst{obj,off+op.offset,op.type};if(checked_type(op.type).category!=type_kind::primitive)throw std::invalid_argument("construction write must be scalar");
+   if(!dst.object||!G.objects.at(dst.object).defined)throw std::invalid_argument("undefined construction write target");if(op.copy){auto src=op.target;if(op.relative){src.object=obj;src.offset+=off;}if(!src.object||!G.objects.at(src.object).defined||src.type!=dst.type)throw std::invalid_argument("invalid construction copy");auto v=SHM.view().subspan(G.objects[src.object].storage.offset+src.offset,ready(src.type).size);std::vector<std::byte> copy(v.begin(),v.end());SHM.write(G.objects[dst.object].storage,dst.offset,copy);}else SHM.write(G.objects[dst.object].storage,dst.offset,op.value.bytes);
+  }
+ }
  std::set<id> defaults_locked;
  static void validate_writes(layout a,std::span<const init_write> writes) {
   for(const auto& w:writes) if(w.offset>a.size || w.bytes.size()>a.size-w.offset) throw std::invalid_argument("initializer bounds");
