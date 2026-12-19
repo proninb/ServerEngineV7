@@ -1,0 +1,3 @@
+# Direct object initialization (scoped)
+Parser emits object identity and physical allocation through project_model. Scalar default writes are attached to G types after layout. Explicit aggregate writes use existing offsets; no AST or second registry. Failed compilation discards the project model.
+Supported: decimal numeric literals, bool, nullptr, scalar member defaults, positional braced struct/array initialization, extern declarations. Existing SHM zero/default policy applies. Constructors, reference binding, union initialization, designated initialization, expressions, full C++ conversion and access rules remain unsupported. This is not a full C++ compiler or real-project qualification.

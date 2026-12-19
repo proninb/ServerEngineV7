@@ -1,6 +1,11 @@
 #pragma once
 // Scoped direct declaration parser; a failed compilation must discard its model.
 #include "../model/model.hpp"
+#include <charconv>
+#include <cmath>
+#include <bit>
+#include <array>
+#include <limits>
 #include "../source/source_context.hpp"
 #include "../diagnostics/compiler_diagnostics.hpp"
 namespace se7 {
@@ -42,15 +47,47 @@ class header_parser {
   if(n=="bool"||n=="char"||n=="short"||n=="int"||n=="long"||n=="float"||n=="double"){advance();if(n=="long"&&take("long"))n="long long";if(n=="short"||n=="long"||n=="long long")take("int");auto size=n=="bool"||n=="char"?1u:n=="short"?2u:n=="double"||n=="long long"?8u:4u;return primitive(n,{size,size});}
   n=name();auto w=lookup(scope,n);if(!w)fail("unknown member type",failure::semantic);while(take("::")){w=lookup(model.checked_type(w).who,name(),false);if(!w)fail("unknown qualified type",failure::semantic);}return w;
  }
- void record(id scope){auto s=provenance();auto k=current.text=="struct"?type_kind::structure:current.text=="class"?type_kind::class_type:type_kind::union_type;advance();auto n=name();const auto& g=model.semantic();auto str=g.string_index.find(n);if(str!=g.string_index.end()&&g.identity_index.contains({scope,str->second,kind::alias}))fail("type conflicts with alias",failure::semantic);auto who=model.who(scope,n,kind::type);auto w=model.declare_type(who,k,s);if(take(";"))return;std::vector<id> bases;if(take(":")){do{if(current.text=="public"||current.text=="private"||current.text=="protected")advance();bases.push_back(field_type(scope));}while(take(","));}expect("{");if(model.checked_type(w).complete)fail("duplicate record definition",failure::semantic);std::vector<member> members;while(!take("}")){
+ template<class T> static init_write bytes(uint64_t off,T value){auto a=std::bit_cast<std::array<std::byte,sizeof(T)>>(value);return {off,{a.begin(),a.end()}};}
+ init_write scalar(id w,uint64_t off){
+  const auto& t=model.checked_type(w);if(t.category!=type_kind::primitive)fail("unsupported scalar initializer",failure::unsupported);
+  const auto& g=model.semantic();auto n=g.strings.at(g.identities.at(t.who).name);
+  bool neg=take("-");if(!neg)take("+");
+  if(n=="bool"){if(neg)fail("invalid bool initializer");if(take("true"))return bytes(off,uint8_t{1});if(take("false"))return bytes(off,uint8_t{0});}
+  if(current.kind!=source::token_kind::number)fail("expected numeric literal");
+  std::string v(current.text);advance();
+  if(n=="float"||n=="double"){
+   if(!v.empty()&&(v.back()=='f'||v.back()=='F'))v.pop_back();
+   if(neg)v.insert(v.begin(),'-');
+   double x{};auto r=std::from_chars(v.data(),v.data()+v.size(),x);if(r.ec!=std::errc{}||r.ptr!=v.data()+v.size()||!std::isfinite(x))fail("invalid floating initializer",failure::semantic);
+   if(n=="float"){if(std::abs(x)>std::numeric_limits<float>::max())fail("float overflow",failure::semantic);return bytes(off,static_cast<float>(x));}return bytes(off,x);
+  }
+  uint64_t x{};auto r=std::from_chars(v.data(),v.data()+v.size(),x);if(r.ec!=std::errc{}||r.ptr!=v.data()+v.size())fail("unsupported integer literal",failure::unsupported);
+  if(n=="bool"){if(neg||x>1)fail("bool initializer out of range",failure::semantic);return bytes(off,static_cast<uint8_t>(x));}
+  auto bits=t.abi.size*8;bool u=n.starts_with("unsigned");uint64_t max=u?(bits==64?UINT64_MAX:(uint64_t{1}<<bits)-1):((uint64_t{1}<<(bits-1))-1);
+  if((neg&&u)||x>max+static_cast<uint64_t>(neg&&!u))fail("integer initializer out of range",failure::semantic);
+  if(neg)x=uint64_t{0}-x;
+  switch(t.abi.size){case 1:return bytes(off,static_cast<uint8_t>(x));case 2:return bytes(off,static_cast<uint16_t>(x));case 4:return bytes(off,static_cast<uint32_t>(x));case 8:return bytes(off,x);default:fail("unsupported scalar size");}
+ }
+ void initializer(id w,uint64_t off,std::vector<init_write>& writes){
+  const auto& t=model.checked_type(w);if(!t.complete)fail("incomplete initializer type",failure::semantic);
+  if(t.category==type_kind::primitive){bool brace=take("{");if(brace&&take("}")){writes.push_back({off,std::vector<std::byte>(static_cast<size_t>(t.abi.size))});return;}writes.push_back(scalar(w,off));if(brace)expect("}");return;}
+  if(t.category==type_kind::pointer){bool brace=take("{");if(!take("nullptr"))fail("only nullptr pointer initializer supported",failure::unsupported);if(brace)expect("}");writes.push_back(bytes(off,uint64_t{0}));return;}
+  if(t.category==type_kind::reference||t.category==type_kind::union_type||t.category==type_kind::class_type)fail("unsupported aggregate initializer",failure::unsupported);
+  expect("{");if(take("}"))return;
+  uint64_t i=0;auto count=t.category==type_kind::array?t.count:static_cast<uint64_t>(t.bases.size()+t.members.size());
+  do{if(i>=count)fail("too many initializers",failure::semantic);if(t.category==type_kind::array)initializer(t.target,off+i*model.checked_type(t.target).abi.size,writes);else if(i<t.bases.size())initializer(t.bases[static_cast<size_t>(i)].type,off+t.bases[static_cast<size_t>(i)].offset,writes);else{const auto& m=t.members[static_cast<size_t>(i-t.bases.size())];initializer(m.type,off+m.offset,writes);}++i;if(take("}"))return;expect(",");if(take("}"))return;}while(true);
+ }
+ bool requires_reference(id w) const {const auto& t=model.checked_type(w);if(t.category==type_kind::reference)return true;if(t.category==type_kind::array)return requires_reference(t.target);for(auto b:t.bases)if(requires_reference(b.type))return true;for(auto m:t.members)if(requires_reference(m.type))return true;return false;}
+ void objects(id scope){bool ext=take("extern");auto t=field_type(scope);do{auto mt=prefix(t);auto p=provenance();auto n=name();mt=suffix(mt);std::vector<init_write> writes;bool init=take("=")||current.text=="{";if(init)initializer(mt,0,writes);auto w=model.declare_object(model.who(scope,n,kind::object),mt,p);if(!ext||init){if(requires_reference(mt))fail("reference object initialization not supported",failure::unsupported);model.define_object(w,writes);}}while(take(","));expect(";");}
+ void record(id scope){auto s=provenance();auto k=current.text=="struct"?type_kind::structure:current.text=="class"?type_kind::class_type:type_kind::union_type;advance();auto n=name();const auto& g=model.semantic();auto str=g.string_index.find(n);if(str!=g.string_index.end()&&g.identity_index.contains({scope,str->second,kind::alias}))fail("type conflicts with alias",failure::semantic);auto who=model.who(scope,n,kind::type);auto w=model.declare_type(who,k,s);if(take(";"))return;std::vector<id> bases;if(take(":")){do{if(current.text=="public"||current.text=="private"||current.text=="protected")advance();bases.push_back(field_type(scope));}while(take(","));}expect("{");if(model.checked_type(w).complete)fail("duplicate record definition",failure::semantic);std::vector<member> members;std::vector<std::pair<size_t,init_write>> defaults;while(!take("}")){
    if(current.text=="public"||current.text=="private"||current.text=="protected"){advance();expect(":");continue;}
    if(current.text=="using"||current.text=="typedef"){alias_decl(who);continue;}
    if(current.text=="struct"||current.text=="class"||current.text=="union"){record(who);continue;}
-   auto t=field_type(who);do{auto mt=prefix(t);auto p=provenance();auto m=name();mt=suffix(mt);if(k==type_kind::union_type&&model.checked_type(mt).category==type_kind::reference)fail("union reference member",failure::semantic);members.push_back({model.who(who,m,kind::member),mt,0,p});}while(take(","));expect(";");
-  }expect(";");model.complete_record(w,std::move(members),std::move(bases));}
+   auto t=field_type(who);do{auto mt=prefix(t);auto p=provenance();auto m=name();mt=suffix(mt);if(k==type_kind::union_type&&model.checked_type(mt).category==type_kind::reference)fail("union reference member",failure::semantic);if(take("=")||current.text=="{"){if(k==type_kind::union_type|| (model.checked_type(mt).category!=type_kind::primitive&&model.checked_type(mt).category!=type_kind::pointer))fail("non-scalar member defaults unsupported",failure::unsupported);std::vector<init_write> writes;initializer(mt,0,writes);for(auto& v:writes)defaults.emplace_back(members.size(),std::move(v));}members.push_back({model.who(who,m,kind::member),mt,0,p});}while(take(","));expect(";");
+  }expect(";");model.complete_record(w,std::move(members),std::move(bases));std::vector<init_write> writes;for(auto& [i,v]:defaults){v.offset+=model.checked_type(w).members[i].offset;writes.push_back(std::move(v));}if(!writes.empty())model.set_defaults(w,std::move(writes));}
  void report(failure k,const char* message){cw::server::diagnostic_location loc{};const auto& at=current.file?current:last;if(at.file){const auto& snap=store.get(at.file);auto f=diagnostics.add_snapshot(snap.path,snap.bytes);loc=diagnostics.locate(f,at.offset,at.length);loc.source=at.source;}cw::server::emit_compiler_failure(diagnostics,operation,k,loc,message);}
 public:
  header_parser(project_model& m,source::compilation_context& c,const source::source_store& s,cw::server::diagnostic_collection& d,cw::server::operation_id op={}):model(m),input(c),store(s),diagnostics(d),operation(op){}
- bool parse(){try{advance();while(current.kind!=source::token_kind::end){if(take(";"))continue;if(current.text=="using"||current.text=="typedef"){alias_decl(input.scope_id());continue;}if(current.text!="struct"&&current.text!="class"&&current.text!="union")fail("unsupported top-level declaration",failure::unsupported);record(input.scope_id());}return true;}catch(const parse_error& e){report(e.category,e.what());}catch(const std::invalid_argument& e){report(failure::semantic,e.what());}catch(const std::overflow_error& e){report(failure::semantic,e.what());}catch(const std::runtime_error& e){if(diagnostics.empty())report(failure::semantic,e.what());}return false;}
+ bool parse(){try{advance();while(current.kind!=source::token_kind::end){if(take(";"))continue;if(current.text=="using"||current.text=="typedef"){alias_decl(input.scope_id());continue;}if(current.text!="struct"&&current.text!="class"&&current.text!="union"){objects(input.scope_id());continue;}record(input.scope_id());}return true;}catch(const parse_error& e){report(e.category,e.what());}catch(const std::invalid_argument& e){report(failure::semantic,e.what());}catch(const std::overflow_error& e){report(failure::semantic,e.what());}catch(const std::runtime_error& e){if(diagnostics.empty())report(failure::semantic,e.what());}return false;}
 };
 }
