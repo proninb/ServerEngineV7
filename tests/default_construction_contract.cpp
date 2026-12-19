@@ -8,6 +8,7 @@ void test(const char* input,bool ok){
  auto obj=[&](const char* n)->const object&{return g.objects.at(g.object_where.at(g.identity_index.at({scope,g.string_index.at(n),kind::object})));};
  auto read=[&]<class T>(const object& o,size_t off){T v{};std::memcpy(&v,m.physical().view().data()+o.storage.offset+off,sizeof v);return v;};
  check(read.operator()<float>(obj("A"),0)==100);check(read.operator()<float>(obj("Sensor1"),0)==25);check(read.operator()<uint64_t>(obj("A"),8)==obj("Sensor1").storage.offset+1);for(size_t off:{0u,24u}){check(read.operator()<float>(obj("U"),off)==7);check(read.operator()<uint64_t>(obj("U"),off+8)==obj("U").storage.offset+off+1);check(read.operator()<uint64_t>(obj("U"),off+16)==obj("U").storage.offset+off+1);}check(read.operator()<uint64_t>(obj("W"),0)==obj("Sensor2").storage.offset+1);check(read.operator()<float>(obj("Sensor2"),0)==42);check(g.binding_warnings.empty());
+ auto ww=g.object_where.at(obj("W").who);auto link=std::find_if(g.links.begin(),g.links.end(),[&](const auto& l){return l.from.object==ww;});check(link!=g.links.end());check(link->source.offset==std::string_view(input).find("R=Sensor2"));
 }
 
 int main(){

@@ -138,8 +138,9 @@ public:
  }
  void set_default_construction(id w,std::vector<default_binding> bindings,std::vector<construction_write> writes={}) {
   ready(w); if(defaults_locked.contains(w)) throw std::invalid_argument("defaults already used");
-  for(auto b:bindings){if(!contains_endpoint(w,b.offset,b.slot))throw std::invalid_argument("default slot");auto t=checked_type(b.slot);if(t.category!=type_kind::pointer&&t.category!=type_kind::reference)throw std::invalid_argument("default slot type");if(b.relative&&(!contains_endpoint(w,b.target.offset,b.target.type)||t.target!=b.target.type))throw std::invalid_argument("relative target");}
-  for(const auto& op:writes){if(checked_type(op.type).category!=type_kind::primitive||!contains_endpoint(w,op.offset,op.type))throw std::invalid_argument("construction write must be scalar member");if(!op.copy && op.value.bytes.size()!=ready(op.type).size)throw std::invalid_argument("construction write size");}
+  if(G.default_bindings.contains(w)||G.construction_writes.contains(w))throw std::invalid_argument("duplicate default construction");
+  for(const auto& b:bindings){validate_source(b.source);if(!b.source.source)throw std::invalid_argument("binding source");if(!contains_endpoint(w,b.offset,b.slot))throw std::invalid_argument("default slot");validate_binding_target(b.slot,b.target,b.relative?w:0);}
+  for(const auto& op:writes){if(checked_type(op.type).category!=type_kind::primitive||!contains_endpoint(w,op.offset,op.type))throw std::invalid_argument("construction write must be scalar member");if(op.copy){if(op.target.type!=op.type)throw std::invalid_argument("construction copy type");validate_target_endpoint(op.target,op.relative?w:0);}else if(op.value.bytes.size()!=ready(op.type).size)throw std::invalid_argument("construction write size");}
   G.default_bindings.emplace(w,std::move(bindings));G.construction_writes.emplace(w,std::move(writes));
  }
  bool default_reference_ready(id w,uint64_t off=0,std::span<const default_binding> overrides={}) const {
@@ -156,7 +157,7 @@ private:
   if(t.category!=type_kind::union_type)for(auto m:t.members)construct_defaults(obj,m.type,off+m.offset,overrides);
   if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){if(std::any_of(overrides.begin(),overrides.end(),[&](auto v){return v.offset==off+b.offset;}))continue;if(b.relative){b.target.object=obj;b.target.offset+=off;}bind({obj,off+b.offset,b.slot},b.target,b.source);}
   if(auto i=G.construction_writes.find(w);i!=G.construction_writes.end())for(const auto& op:i->second){endpoint dst{obj,off+op.offset,op.type};if(checked_type(op.type).category!=type_kind::primitive)throw std::invalid_argument("construction write must be scalar");
-   if(!dst.object||!G.objects.at(dst.object).defined)throw std::invalid_argument("undefined construction write target");if(op.copy){auto src=op.target;if(op.relative){src.object=obj;src.offset+=off;}if(!src.object||!G.objects.at(src.object).defined||src.type!=dst.type)throw std::invalid_argument("invalid construction copy");auto v=SHM.view().subspan(G.objects[src.object].storage.offset+src.offset,ready(src.type).size);std::vector<std::byte> copy(v.begin(),v.end());SHM.write(G.objects[dst.object].storage,dst.offset,copy);}else SHM.write(G.objects[dst.object].storage,dst.offset,op.value.bytes);
+   if(!dst.object||!G.objects.at(dst.object).defined)throw std::invalid_argument("undefined construction write target");if(op.copy){auto src=op.target;if(op.relative){src.object=obj;src.offset+=off;}if(!src.object||!G.objects.at(src.object).defined||src.type!=dst.type)throw std::invalid_argument("invalid construction copy");auto v=SHM.view().subspan(G.objects[src.object].storage.offset+src.offset,ready(src.type).size);std::vector<std::byte> copy(v.begin(),v.end());initialize(dst.object,dst.offset,copy);}else initialize(dst.object,dst.offset,op.value.bytes);
   }
  }
  std::set<id> defaults_locked;
@@ -190,13 +191,21 @@ public:
   for(const auto& m:t.members) if(offset>=m.offset && offset-m.offset<ready(m.type).size && contains_endpoint(m.type,offset-m.offset,wanted)) return true;
   return false;
  }
+private:
+ void validate_target_endpoint(endpoint e,id relative_type=0) const {
+  if(relative_type){if(e.object||!contains_endpoint(relative_type,e.offset,e.type))throw std::invalid_argument("relative endpoint");}
+  else if(!e.object||e.object>=G.objects.size()||!contains_endpoint(G.objects[e.object].type,e.offset,e.type))throw std::invalid_argument("binding endpoint");
+ }
+ void validate_binding_target(id slot,endpoint to,id relative_type=0) const {
+  const auto& t=checked_type(slot);
+  if(!t.complete||(t.category!=type_kind::pointer&&t.category!=type_kind::reference))throw std::invalid_argument("binding slot");
+  if(relative_type||to.object){validate_target_endpoint(to,relative_type);if(t.target!=to.type)throw std::invalid_argument("binding type");}
+  else if(t.category==type_kind::reference||to.offset||to.type)throw std::invalid_argument("null binding");
+ }
+public:
  void bind(endpoint from,endpoint to,source_ref source) {
-  validate_source(source); if(!source.source) throw std::invalid_argument("binding source");
-  auto validate=[&](endpoint e) { if(!e.object || e.object>=G.objects.size() || !contains_endpoint(G.objects[e.object].type,e.offset,e.type)) throw std::invalid_argument("binding endpoint"); };
-  validate(from); const auto& t=checked_type(from.type);
-  if(!t.complete || (t.category!=type_kind::pointer && t.category!=type_kind::reference)) throw std::invalid_argument("binding slot");
-  if(to.object) { validate(to); if(t.target!=to.type) throw std::invalid_argument("binding type"); }
-  else if(t.category==type_kind::reference || to.offset || to.type) throw std::invalid_argument("null binding");
+  validate_source(source);if(!source.source)throw std::invalid_argument("binding source");
+  validate_target_endpoint(from);validate_binding_target(from.type,to);
   for(auto& l:G.links) if(l.from.object==from.object && l.from.offset==from.offset) {
    auto a=std::pair{l.source.source,l.source.offset}, b=std::pair{source.source,source.offset};
    if(a==b) throw std::invalid_argument("duplicate binding order");
