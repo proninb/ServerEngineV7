@@ -21,6 +21,8 @@ struct layout { uint64_t size{}; uint32_t alignment{}; };
 struct member { id who{}, type{}; uint64_t offset{}; source_ref source{}; };
 struct base_member { id type{}; uint64_t offset{}; };
 struct init_write { uint64_t offset{}; std::vector<std::byte> bytes; };
+struct constructor_op { id member_who{}; uint32_t parameter{}; };
+struct constructor_program { std::vector<id> parameters; std::vector<constructor_op> operations; };
 struct type { id who{}; type_kind category{}; layout abi{}; bool complete{}; std::vector<member> members; source_ref source{}; id target{}; uint64_t count{}; std::vector<base_member> bases; std::vector<init_write> defaults; };
 struct location { uint64_t offset{}, size{}; };
 struct object { id who{}, type{}; bool defined{}; location storage{}; source_ref source{}; };
@@ -43,6 +45,7 @@ struct graph {
  std::vector<type> types{1}; std::vector<object> objects{1};
  std::vector<link> links; std::vector<binding_warning> binding_warnings; std::vector<alias> aliases; std::vector<constant> constants;
  std::map<id,id> type_where, object_where;
+ std::map<id,constructor_program> constructors;
  id intern(std::string name) { if(auto i=string_index.find(name);i!=string_index.end()) return i->second; auto n=next(strings.size()); strings.push_back(name); string_index.emplace(std::move(name),n); return n; }
  id identify(id scope,id name,kind k) { if(scope>=identities.size() || !name || name>=strings.size()) throw std::invalid_argument("identity"); identity key{scope,name,k}; if(auto i=identity_index.find(key);i!=identity_index.end()) return i->second; auto n=next(identities.size()); identities.push_back(key); identity_index.emplace(key,n); return n; }
  static id next(size_t n) { if(n>std::numeric_limits<id>::max()) throw std::overflow_error("id"); return static_cast<id>(n); }
@@ -100,6 +103,13 @@ public:
   for(auto b:bases) { auto a=ready(b); const auto& bt=checked_type(b); if((bt.category!=type_kind::structure && bt.category!=type_kind::class_type) || bt.members.empty() || !bt.bases.empty() || members.empty()) throw std::invalid_argument("base layout unsupported"); placed.push_back({b,0}); size=a.size; alignment=a.alignment; }
   for(auto& m:members) { validate_source(m.source); require(m.who,kind::member); if(G.identities[m.who].scope!=t.who || !names.insert(m.who).second) throw std::invalid_argument("member identity"); auto a=ready(m.type); alignment=std::max(alignment,a.alignment); if(k==type_kind::union_type) { m.offset=0; size=std::max(size,a.size); } else { m.offset=align_up(size,a.alignment); if(a.size>UINT64_MAX-m.offset) throw std::overflow_error("record"); size=m.offset+a.size; } }
   complete_type(w,{align_up(std::max<uint64_t>(size,1),alignment),alignment},std::move(members)); G.types[w].bases=std::move(placed);
+ }
+ void set_constructor(id w,constructor_program program) {
+  const auto& t=checked_type(w); if(!t.complete || G.constructors.contains(w) || defaults_locked.contains(w)) throw std::invalid_argument("constructor definition");
+  std::set<id> used;
+  for(auto op:program.operations){auto m=std::find_if(t.members.begin(),t.members.end(),[&](const member& v){return v.who==op.member_who;});if(m==t.members.end() || op.parameter>=program.parameters.size() || m->type!=program.parameters[op.parameter] || !used.insert(m->who).second)throw std::invalid_argument("constructor initializer");}
+  for(auto m:t.members)if(checked_type(m.type).category==type_kind::reference&&!used.contains(m.who))throw std::invalid_argument("missing reference initializer");
+  G.constructors.emplace(w,std::move(program));
  }
  void declare_alias(id who,id target,source_ref s={}) { validate_source(s); require(who,kind::alias); checked_type(target); for(const auto& a:G.aliases) if(a.who==who) { if(a.target!=target) throw std::invalid_argument("alias conflict"); return; } G.aliases.push_back({who,target,s}); }
  id declare_object(id who,id type,source_ref s={}) { validate_source(s); require(who,kind::object); if(!type || type>=G.types.size()) throw std::invalid_argument("object type"); if(auto i=G.object_where.find(who);i!=G.object_where.end()) { if(G.objects[i->second].type!=type) throw std::invalid_argument("object conflict"); return i->second; } auto n=graph::next(G.objects.size()); G.objects.push_back({who,type,false,{},s}); G.object_where.emplace(who,n); return n; }
