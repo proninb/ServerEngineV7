@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -59,6 +60,11 @@ class shm_image {
 public:
  location allocate(layout a) { if(!a.size || !a.alignment || (a.alignment&(a.alignment-1))) throw std::invalid_argument("layout"); uint64_t n=bytes.size(), mask=a.alignment-1; if(n>UINT64_MAX-mask) throw std::overflow_error("alignment"); auto start=(n+mask)&~mask; if(a.size>bytes.max_size() || start>bytes.max_size()-a.size) throw std::overflow_error("storage"); bytes.resize(static_cast<size_t>(start+a.size)); return {start,a.size}; }
  void write(location l,uint64_t offset,std::span<const std::byte> value) { if(l.offset>bytes.size() || l.size>bytes.size()-l.offset || offset>l.size || value.size()>l.size-offset) throw std::out_of_range("write"); std::copy(value.begin(),value.end(),bytes.begin()+static_cast<size_t>(l.offset+offset)); }
+ void copy(location dst,uint64_t off,location src,uint64_t from,uint64_t size) {
+  auto valid=[&](location l,uint64_t o){return l.offset<=bytes.size() && l.size<=bytes.size()-l.offset && o<=l.size && size<=l.size-o;};
+  if(!valid(dst,off)||!valid(src,from))throw std::out_of_range("copy");
+  std::memmove(bytes.data()+dst.offset+off,bytes.data()+src.offset+from,static_cast<size_t>(size));
+ }
  std::span<const std::byte> view() const { return bytes; }
 };
 class project_model {
@@ -144,20 +150,31 @@ public:
   G.default_bindings.emplace(w,std::move(bindings));G.construction_writes.emplace(w,std::move(writes));
  }
  bool default_reference_ready(id w,uint64_t off=0,std::span<const default_binding> overrides={}) const {
-  const auto& t=checked_type(w);if(t.category==type_kind::reference)return std::any_of(overrides.begin(),overrides.end(),[&](auto b){return b.offset==off;});
-  std::vector<default_binding> all(overrides.begin(),overrides.end());if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){b.offset+=off;all.push_back(b);}
-  if(t.category==type_kind::array){for(uint64_t i=0;i<t.count;++i)if(!default_reference_ready(t.target,off+i*ready(t.target).size,all))return false;}
-  for(auto b:t.bases)if(!default_reference_ready(b.type,off+b.offset,all))return false;
-  for(auto m:t.members)if(!default_reference_ready(m.type,off+m.offset,all))return false;return true;
+  return reference_ready(w,off,overrides,nullptr);
  }
 private:
+ struct binding_scope { const std::vector<default_binding>* bindings; uint64_t base; const binding_scope* parent; };
+ bool reference_ready(id w,uint64_t off,std::span<const default_binding> overrides,const binding_scope* parent) const {
+  const auto& t=checked_type(w);
+  if(t.category==type_kind::reference){
+   if(std::any_of(overrides.begin(),overrides.end(),[&](const auto& b){return b.offset==off && b.slot==w;}))return true;
+   for(auto p=parent;p;p=p->parent)if(off>=p->base && std::any_of(p->bindings->begin(),p->bindings->end(),[&](const auto& b){return b.offset==off-p->base && b.slot==w;}))return true;
+   return false;
+  }
+  auto i=G.default_bindings.find(w); binding_scope local{i==G.default_bindings.end()?nullptr:&i->second,off,parent};
+  auto chain=local.bindings?&local:parent;
+  if(t.category==type_kind::array)for(uint64_t j=0;j<t.count;++j)if(!reference_ready(t.target,off+j*ready(t.target).size,overrides,chain))return false;
+  for(auto b:t.bases)if(!reference_ready(b.type,off+b.offset,overrides,chain))return false;
+  for(auto m:t.members)if(!reference_ready(m.type,off+m.offset,overrides,chain))return false;
+  return true;
+ }
  void construct_defaults(id obj,id w,uint64_t off,std::span<const default_binding> overrides){
   const auto& t=checked_type(w);if(t.category==type_kind::array)for(uint64_t i=0;i<t.count;++i)construct_defaults(obj,t.target,off+i*ready(t.target).size,overrides);
   for(auto b:t.bases)construct_defaults(obj,b.type,off+b.offset,overrides);
   if(t.category!=type_kind::union_type)for(auto m:t.members)construct_defaults(obj,m.type,off+m.offset,overrides);
   if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){if(std::any_of(overrides.begin(),overrides.end(),[&](auto v){return v.offset==off+b.offset;}))continue;if(b.relative){b.target.object=obj;b.target.offset+=off;}bind({obj,off+b.offset,b.slot},b.target,b.source);}
   if(auto i=G.construction_writes.find(w);i!=G.construction_writes.end())for(const auto& op:i->second){endpoint dst{obj,off+op.offset,op.type};if(checked_type(op.type).category!=type_kind::primitive)throw std::invalid_argument("construction write must be scalar");
-   if(!dst.object||!G.objects.at(dst.object).defined)throw std::invalid_argument("undefined construction write target");if(op.copy){auto src=op.target;if(op.relative){src.object=obj;src.offset+=off;}if(!src.object||!G.objects.at(src.object).defined||src.type!=dst.type)throw std::invalid_argument("invalid construction copy");auto v=SHM.view().subspan(G.objects[src.object].storage.offset+src.offset,ready(src.type).size);std::vector<std::byte> copy(v.begin(),v.end());initialize(dst.object,dst.offset,copy);}else initialize(dst.object,dst.offset,op.value.bytes);
+   if(!dst.object||!G.objects.at(dst.object).defined)throw std::invalid_argument("undefined construction write target");if(op.copy){auto src=op.target;if(op.relative){src.object=obj;src.offset+=off;}if(!src.object||!G.objects.at(src.object).defined||src.type!=dst.type)throw std::invalid_argument("invalid construction copy");SHM.copy(G.objects[dst.object].storage,dst.offset,G.objects[src.object].storage,src.offset,ready(src.type).size);}else initialize(dst.object,dst.offset,op.value.bytes);
   }
  }
  std::set<id> defaults_locked;

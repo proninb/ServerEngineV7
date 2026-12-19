@@ -1,5 +1,6 @@
 #include "server_engine/model/model.hpp"
 #include <array>
+#include <chrono>
 #include <iostream>
 using namespace se7;
 void check(bool b) { if(!b) throw std::runtime_error("contract"); }
@@ -33,6 +34,7 @@ void binding_contract() {
  rejects([&]{p.resolve_bindings();}); check(p.physical().view()[0]==std::byte{0});
  p.define_object(c); p.resolve_bindings(); check(p.physical().view()[0]==std::byte{13});
  check(p.semantic().links.size()==1 && p.semantic().binding_warnings.size()==1);
+ check(p.semantic().binding_warnings[0].previous.source==2 && p.semantic().binding_warnings[0].winner.source==3);
  rejects([&]{p.bind({a,1,ptr},{b,0,i},{4,1});});
  p.bind({a,0,ptr},{},{4,1}); p.resolve_bindings(); check(p.physical().view()[0]==std::byte{0});
 }
@@ -52,4 +54,17 @@ void project_source_contract() {
  check(p.semantic().links[0].to.object==z); check(p.semantic().binding_warnings[0].previous.source==s1);
  rejects([&]{p.bind({x,0,ptr},{y,0,t},{99,0});});
 }
-int main() { project_source_contract(); binding_contract(); abi_contract(); construction_contract(); project_model p; auto root=p.who(0,"project",kind::project); auto f=p.declare_type(p.who(root,"float",kind::type),type_kind::primitive); p.complete_type(f,{4,4}); auto bw=p.who(root,"BLOCK",kind::type); auto b=p.declare_type(bw,type_kind::structure); auto x=p.who(root,"B1",kind::object); auto o=p.declare_object(x,b); rejects([&]{p.define_object(o);}); check(p.physical().view().empty()); p.complete_type(b,{8,4},{{p.who(bw,"SP",kind::member),f,0},{p.who(bw,"PV",kind::member),f,4}}); p.define_object(o); auto o2=p.declare_object(p.who(root,"B2",kind::object),b); p.define_object(o2); check(p.declare_object(x,b)==o); check(p.semantic().objects[o2].storage.offset==8); check(p.physical().view().size()==16); std::array<std::byte,4> v{std::byte{1}}; p.initialize(o,0,v); check(p.physical().view()[0]==std::byte{1}); check(p.physical().view()[8]==std::byte{0}); rejects([&]{p.define_object(o);}); rejects([&]{p.declare_object(x,f);}); std::cout<<"V7_G_SHM_CONTRACT_PASS\n"; }
+void construction_scale_contract() {
+ project_model p; auto root=p.who(0,"root",kind::project);
+ auto i=p.declare_type(p.who(root,"int",kind::type),type_kind::primitive);p.complete_type(i,{4,4});
+ auto a=p.declare_type(p.who(root,"A",kind::type),type_kind::structure);auto aw=p.semantic().types[a].who;
+ p.complete_record(a,{{p.who(aw,"x",kind::member),i},{p.who(aw,"y",kind::member),i}});
+ p.set_defaults(a,{{0,{std::byte{7}}}});
+ p.set_default_construction(a,{},{{4,i,{0,0,i},true,{},true}});
+ auto start=std::chrono::steady_clock::now();
+ for(unsigned j=0;j<100000;++j){auto o=p.declare_object(p.who(root,"obj"+std::to_string(j),kind::object),a);p.define_object(o);}
+ auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+ auto v=p.physical().view();check(v.size()==800000);for(size_t j=0;j<v.size();j+=4)check(v[j]==std::byte{7});
+ std::cout<<"CONSTRUCTION_100000_MS "<<ms<<" (identity + allocation + initialization; no links)\n";
+}
+int main() { construction_scale_contract(); project_source_contract(); binding_contract(); abi_contract(); construction_contract(); project_model p; auto root=p.who(0,"project",kind::project); auto f=p.declare_type(p.who(root,"float",kind::type),type_kind::primitive); p.complete_type(f,{4,4}); auto bw=p.who(root,"BLOCK",kind::type); auto b=p.declare_type(bw,type_kind::structure); auto x=p.who(root,"B1",kind::object); auto o=p.declare_object(x,b); rejects([&]{p.define_object(o);}); check(p.physical().view().empty()); p.complete_type(b,{8,4},{{p.who(bw,"SP",kind::member),f,0},{p.who(bw,"PV",kind::member),f,4}}); p.define_object(o); auto o2=p.declare_object(p.who(root,"B2",kind::object),b); p.define_object(o2); check(p.declare_object(x,b)==o); check(p.semantic().objects[o2].storage.offset==8); check(p.physical().view().size()==16); std::array<std::byte,4> v{std::byte{1}}; p.initialize(o,0,v); check(p.physical().view()[0]==std::byte{1}); check(p.physical().view()[8]==std::byte{0}); rejects([&]{p.define_object(o);}); rejects([&]{p.declare_object(x,f);}); std::cout<<"V7_G_SHM_CONTRACT_PASS\n"; }
