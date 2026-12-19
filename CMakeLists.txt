@@ -49,3 +49,8 @@ add_executable(v7_header_parser_contract tests/header_parser_contract.cpp)
 target_include_directories(v7_header_parser_contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(v7_header_parser_contract PRIVATE v7_diagnostics)
 add_test(NAME v7_header_parser_contract COMMAND v7_header_parser_contract)
+
+add_executable(v7_declarator_contract tests/declarator_contract.cpp)
+target_include_directories(v7_declarator_contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(v7_declarator_contract PRIVATE v7_diagnostics)
+add_test(NAME v7_declarator_contract COMMAND v7_declarator_contract)
