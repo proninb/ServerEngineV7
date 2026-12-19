@@ -1,0 +1,5 @@
+# Parallel execution and performance
+
+Parallelism follows actual dependencies: immutable source reads, independent preprocessing contexts, type readiness, object allocation and link resolution. Do not serialize all headers, then all G, then all SHM. Independent workers may build disjoint ranges; reserve and commit storage by known layout, merge deterministic identities and source order. Worker-local G fragments and final copy-only compaction are proposed experiments, not a mandated duplicate graph. Resolve shared identities with narrow synchronization; no global lock across recursive type construction.
+
+Measure source load, preprocessing, parsing, template materialization, ABI, allocation, initialization, links, persistence and total PUBLISH wall time separately. Overlapping phase times are not additive. Record CPU time, peak private bytes/RSS, counts, cache hits and bytes. Use identical input hashes, Release settings, warm/cold labels, worker counts 1/4/8, repeated paired runs and median/range. No speed claims from early-aborted parsing. First establish correctness, then optimize measured hot paths. No hard target asserted without comparable baseline.

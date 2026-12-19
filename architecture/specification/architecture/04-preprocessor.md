@@ -1,0 +1,5 @@
+# Preprocessor contract
+
+Handle active/inactive conditional groups, include resolution, define/undef, object/function-like macros, argument substitution, recursion suppression, line continuations and supported pragmas. Macro definitions are immutable during expansion. Preserve definition and invocation provenance. Do not interpret type names or consult G. No automatic `__cplusplus`, `COLOR`, `HIDDEN`, `GRAPHICS`, `FOR`, `FUNCTIONS` definitions. Defined empty macros disappear; unknown identifiers remain for parser validation. Native-only code inside inactive conditionals is not parsed.
+
+Qualification: nested conditionals, include cycles/guards, same file under different macro environments, empty and variadic arguments, redefinition, undef, recursion, comments before directives, multiline macros and malformed directives. Basic variadic support exists; full C++ preprocessing parity including token paste/stringification edge cases and VA_OPT is not established. Report unsupported active constructs, never silently discard them.

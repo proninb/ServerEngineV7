@@ -1,0 +1,5 @@
+# Runtime, TCP and tasks
+
+Runtime consumes validated concrete G and SHM only. No parser, template resolver or source buffers needed for execution. TCP commands must preserve V4 protocol and diagnostics compatibility; inventory actual command schemas before implementation. `getvar(NAME)` resolves one variable; `getvars(TYPE, base TYPE)` supports type and inheritance selection. Task configured over a project/object subtree restricts returned variables to that subset. Preserve stable identities and usage metadata for Studio. Validate all handles and bounds.
+
+External tasks use SHM and explicit lifecycle TASKINIT/TASKMAIN/TASKDONE, TASK_OK/TASK_FAIL. Required cycle barrier, period/phase ticks, calls per window and latest/same_cycle dependencies. Distinguish FREEZE from scheduling barrier. Task failure, timeout, process exit and UNLOAD must not leave stale SHM access. Qualify 1/2/5 ms periods, same-connection unload/load, isolation and memory drift. Native SHM address/relocation contract and protocol versioning are OPEN for V7; do not claim V4 performance as V7 results.
