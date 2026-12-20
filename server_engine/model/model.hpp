@@ -1,10 +1,11 @@
 #pragma once
+#include <optional>
 #include <cstring>
 #include <cstdint>
 #include <cstddef>
 #include <string>
 #include <vector>
-#include <map>
+#include "flat_index.hpp"
 #include <stdexcept>
 #include <limits>
 #include <span>
@@ -17,18 +18,18 @@ constexpr id none = 0;
 struct source_ref { id source{}; uint32_t offset{}; };
 enum class kind { project, scope, type, object, member, alias, constant, template_definition };
 struct identity { id scope; id name; kind category; auto operator<=>(const identity&) const = default; };
-enum class type_kind { primitive, enumeration, structure, class_type, union_type, array, pointer, reference };
+enum class type_kind { primitive, enumeration, structure, class_type, union_type, array, pointer, reference, void_type };
 struct layout { uint64_t size{}; uint32_t alignment{}; };
 struct member { id who{}, type{}; uint64_t offset{}; source_ref source{}; };
 struct base_member { id type{}; uint64_t offset{}; };
 struct init_write { uint64_t offset{}; std::vector<std::byte> bytes; };
-struct constructor_op { id member_who{}; uint32_t parameter{}; };
-struct constructor_program { std::vector<id> parameters; std::vector<constructor_op> operations; };
-struct type { id who{}; type_kind category{}; layout abi{}; bool complete{}; std::vector<member> members; source_ref source{}; id target{}; uint64_t count{}; std::vector<base_member> bases; std::vector<init_write> defaults; };
+
+struct type { id who{}; type_kind category{}; layout abi{}; bool complete{}; std::vector<member> members; source_ref source{}; id target{}; uint64_t count{}; std::vector<base_member> bases; std::vector<init_write> defaults; id underlying{}; uint8_t qualifiers{}; };
 struct location { uint64_t offset{}, size{}; };
 struct object { id who{}, type{}; bool defined{}; location storage{}; source_ref source{}; };
-struct endpoint { id object{}; uint64_t offset{}; id type{}; };
-struct default_binding { uint64_t offset{}; id slot{}; endpoint target{}; bool relative{}; source_ref source{}; };
+struct endpoint { id object{}; uint64_t offset{}; id type{}; id indirect{}; };
+struct indirect_step { uint64_t offset{}; id type{}; };
+struct default_binding { uint64_t offset{}; id slot{}; endpoint target{}; bool relative{}; source_ref source{}; endpoint destination{}; };
 struct construction_write { uint64_t offset{}; id type{}; endpoint target{}; bool relative{}; init_write value; bool copy{}; };
 struct link { endpoint from, to; source_ref source{}; };
 struct binding_warning { source_ref previous, winner; };
@@ -37,20 +38,28 @@ struct constant { id who{}, type{}; int64_t value{}; source_ref source{}; };
 struct project_node { id who{}, parent{}; };
 struct physical_file { id path{}; };
 struct source_entry { id node{}, file{}, scope{}; };
+struct identity_hash { size_t operator()(const identity& k) const {return mix_key(mix_key(k.scope)^mix_key(k.name+size_t(0x9e3779b9))^mix_key(static_cast<size_t>(k.category)));} };
 struct graph {
  std::vector<project_node> project_nodes{1};
  std::vector<physical_file> files{1};
  std::vector<source_entry> sources{1};
- std::map<id,id> file_index, node_index;
+ flat_index<id,id> file_index, node_index;
  bool source_order_sealed{};
- std::vector<std::string> strings{1}; std::map<std::string,id> string_index;
- std::vector<identity> identities{1}; std::map<identity,id> identity_index;
+ std::vector<std::string> strings{1}; flat_index<std::string,id> string_index;
+ std::vector<identity> identities{1}; flat_index<identity,id,identity_hash> identity_index;
  std::vector<type> types{1}; std::vector<object> objects{1};
+ std::vector<std::vector<indirect_step>> indirect_paths{1};
  std::vector<link> links; std::vector<binding_warning> binding_warnings; std::vector<alias> aliases; std::vector<constant> constants;
- std::map<id,id> type_where, object_where;
- std::map<id,constructor_program> constructors;
- std::map<id,std::vector<default_binding>> default_bindings;
- std::map<id,std::vector<construction_write>> construction_writes;
+ // WHO is dense; zero denotes an identity without a type/object record.
+ struct where_index {
+  std::vector<id> values{0};
+  id get(id who) const {return who<values.size()?values[who]:0;}
+  id at(id who) const {auto w=get(who);if(!w)throw std::out_of_range("WHERE");return w;}
+  void emplace(id who,id where){if(who>=values.size())values.resize(size_t(who)+1);values[who]=where;}
+ } type_where, object_where;
+ flat_index<id,member> indexed_members;
+ flat_index<id,std::vector<default_binding>> default_bindings;
+ flat_index<id,std::vector<construction_write>> construction_writes;
  id intern(std::string name) { if(auto i=string_index.find(name);i!=string_index.end()) return i->second; auto n=next(strings.size()); strings.push_back(name); string_index.emplace(std::move(name),n); return n; }
  id identify(id scope,id name,kind k) { if(scope>=identities.size() || !name || name>=strings.size()) throw std::invalid_argument("identity"); identity key{scope,name,k}; if(auto i=identity_index.find(key);i!=identity_index.end()) return i->second; auto n=next(identities.size()); identities.push_back(key); identity_index.emplace(key,n); return n; }
  static id next(size_t n) { if(n>std::numeric_limits<id>::max()) throw std::overflow_error("id"); return static_cast<id>(n); }
@@ -71,6 +80,8 @@ class project_model {
  graph G; shm_image SHM;
  void require(id who,kind k) const { if(!who || who>=G.identities.size() || G.identities[who].category!=k) throw std::invalid_argument("WHO category"); }
 public:
+ void set_index_member(id w,member m) { if(checked_type(m.type).category!=type_kind::array)throw std::invalid_argument("index member must be an array"); G.indexed_members.emplace(w,m); }
+ std::optional<member> index_member(id w) const { if(auto i=G.indexed_members.find(w);i!=G.indexed_members.end())return i->second; std::optional<member> result; for(auto b:checked_type(w).bases)if(auto m=index_member(b.type)){if(result)throw std::invalid_argument("ambiguous inherited index member");m->offset+=b.offset;result=*m;}return result; }
  const graph& semantic() const { return G; } const shm_image& physical() const { return SHM; }
  id who(id scope,std::string name,kind k) { return G.identify(scope,G.intern(std::move(name)),k); }
  // Project tree and source occurrences are registered in explicit project order.
@@ -96,33 +107,77 @@ public:
   if(!s.source) { if(s.offset) throw std::invalid_argument("source offset"); return; }
   if(G.source_order_sealed && s.source>=G.sources.size()) throw std::invalid_argument("source ID");
  }
- id declare_type(id who,type_kind k,source_ref s={}) { validate_source(s); require(who,kind::type); if(auto i=G.type_where.find(who);i!=G.type_where.end()) { if(G.types[i->second].category!=k) throw std::invalid_argument("type conflict"); return i->second; } auto n=graph::next(G.types.size()); G.types.push_back({who,k,{},false,{},s,0,0,{},{}}); G.type_where.emplace(who,n); return n; }
+ id declare_type(id who,type_kind k,source_ref s={}) { validate_source(s); require(who,kind::type); if(auto existing=G.type_where.get(who)) { if(G.types[existing].category!=k) throw std::invalid_argument("type conflict"); return existing; } auto n=graph::next(G.types.size()); G.types.push_back({who,k,{},false,{},s,0,0,{},{}}); G.type_where.emplace(who,n); return n; }
  void complete_type(id where,layout a,std::vector<member> members={}) { auto& t=G.types.at(where); if(!where || t.complete || !a.size || !a.alignment || (a.alignment&(a.alignment-1)) || a.size%a.alignment) throw std::invalid_argument("type completion"); for(auto& m:members) { validate_source(m.source); require(m.who,kind::member); auto& mt=G.types.at(m.type); if(!mt.complete || m.offset>a.size || mt.abi.size>a.size-m.offset || m.offset%mt.abi.alignment || a.alignment<mt.abi.alignment) throw std::invalid_argument("member layout"); } t.abi=a; t.members=std::move(members); t.complete=true; }
  // Fixed target ABI: MSVC x64, ordinary non-polymorphic records.
  static uint64_t align_up(uint64_t n,uint32_t a) { if(n>UINT64_MAX-(a-1)) throw std::overflow_error("layout"); return (n+a-1)&~uint64_t(a-1); }
+ // Search only the requested name; own declarations hide inherited names.
+ struct member_match {std::optional<member> value; bool ambiguous{};};
+ member_match find_member(id w,id name) const {
+  const auto& t=checked_type(w);member_match result;
+  for(const auto& m:t.members)if(G.identities[m.who].name==name){if(result.value)result.ambiguous=true;else result.value=m;}
+  if(result.value)return result;
+  for(auto b:t.bases){auto hit=find_member(b.type,name);if(hit.ambiguous)return hit;if(hit.value){if(result.value){result.ambiguous=true;return result;}hit.value->offset+=b.offset;result.value=hit.value;}}
+  return result;
+ }
  const type& checked_type(id w) const { if(!w || w>=G.types.size()) throw std::invalid_argument("type handle"); return G.types[w]; }
+ id add_indirect_path(std::vector<indirect_step> steps) {auto i=graph::next(G.indirect_paths.size());G.indirect_paths.push_back(std::move(steps));return i;}
+ id endpoint_type(endpoint e) const {return e.indirect?G.indirect_paths.at(e.indirect).back().type:e.type;}
+ // Resolve a unique nonvirtual base subobject using the existing ABI layout.
+ std::optional<uint64_t> base_offset(id actual,id wanted) const {
+  unsigned count=0;uint64_t result=0;
+  auto visit=[&](auto&& self,id t,uint64_t off)->void {if(count>1)return;if(t==wanted){++count;result=off;return;}for(auto b:checked_type(t).bases)self(self,b.type,off+b.offset);};
+  visit(visit,actual,0);if(count==1)return result;return std::nullopt;
+ }
+ std::optional<endpoint> convert_binding_target(id slot,endpoint e) {
+  auto actual=endpoint_type(e);if(binding_type_compatible(slot,actual))return e;
+  const auto& a=checked_type(actual);auto wanted=checked_type(slot).target;
+  auto off=base_offset(a.category==type_kind::reference?a.target:actual,wanted);if(!off)return std::nullopt;
+  if(a.category==type_kind::reference){std::vector<indirect_step> steps;if(e.indirect)steps=G.indirect_paths.at(e.indirect);steps.push_back({*off,wanted});e.indirect=add_indirect_path(std::move(steps));}
+  else if(e.indirect){auto steps=G.indirect_paths.at(e.indirect);steps.back().offset+=*off;steps.back().type=wanted;e.indirect=add_indirect_path(std::move(steps));}
+  else {e.offset+=*off;e.type=wanted;}return e;
+ }
+ bool binding_type_compatible(id slot,id actual) const {
+  const auto& t=checked_type(slot);const auto& a=checked_type(actual);
+  if(t.category!=type_kind::pointer&&t.category!=type_kind::reference)return false;
+  const auto target=a.category==type_kind::reference?a.target:actual;
+  return t.target==target||(t.category==type_kind::pointer&&checked_type(t.target).category==type_kind::void_type&&checked_type(target).category!=type_kind::void_type);
+ }
  layout ready(id w) const { const auto& t=checked_type(w); if(!t.complete) throw std::invalid_argument("incomplete ABI"); return t.abi; }
- void complete_indirect(id w,id target) { auto k=checked_type(w).category; checked_type(target); if(k!=type_kind::pointer && k!=type_kind::reference) throw std::invalid_argument("indirect kind"); complete_type(w,{8,8}); G.types[w].target=target; }
+ void complete_indirect(id w,id target) { auto k=checked_type(w).category; if(k==type_kind::reference && checked_type(target).category==type_kind::void_type)throw std::invalid_argument("reference to void"); checked_type(target); if(k!=type_kind::pointer && k!=type_kind::reference) throw std::invalid_argument("indirect kind"); complete_type(w,{8,8}); G.types[w].target=target; }
  void complete_array(id w,id element,uint64_t count) { if(checked_type(w).category!=type_kind::array || !count) throw std::invalid_argument("array"); auto a=ready(element); if(count>UINT64_MAX/a.size) throw std::overflow_error("array"); complete_type(w,{a.size*count,a.alignment}); G.types[w].target=element; G.types[w].count=count; }
  void complete_enum(id w,id underlying) { if(checked_type(w).category!=type_kind::enumeration || checked_type(underlying).category!=type_kind::primitive) throw std::invalid_argument("enum"); complete_type(w,ready(underlying)); G.types[w].target=underlying; }
  void complete_record(id w,std::vector<member> members,std::vector<id> bases={}) {
   const auto& t=checked_type(w); auto k=t.category; if(t.complete || (k!=type_kind::structure && k!=type_kind::class_type && k!=type_kind::union_type) || (k==type_kind::union_type && !bases.empty())) throw std::invalid_argument("record kind");
   uint64_t size=0; uint32_t alignment=1; std::set<id> names; std::vector<base_member> placed;
-  // Only one nonempty, nonvirtual base is supported in this scoped ABI.
-  if(bases.size()>1) throw std::invalid_argument("multiple bases unsupported");
-  for(auto b:bases) { auto a=ready(b); const auto& bt=checked_type(b); if((bt.category!=type_kind::structure && bt.category!=type_kind::class_type) || bt.members.empty() || !bt.bases.empty() || members.empty()) throw std::invalid_argument("base layout unsupported"); placed.push_back({b,0}); size=a.size; alignment=a.alignment; }
+  // Scoped MSVC x64 ABI: nonvirtual nonempty bases, or one direct empty base.
+  // Reject ambiguous empty-base placement rather than guessing MSVC offsets.
+  auto empty_record=[&](auto&& self,id b)->bool {const auto& bt=checked_type(b);return bt.members.empty() && std::all_of(bt.bases.begin(),bt.bases.end(),[&](auto x){return self(self,x.type);});};
+  auto has_empty_base=[&](auto&& self,id b)->bool {const auto& bt=checked_type(b);return std::any_of(bt.bases.begin(),bt.bases.end(),[&](auto x){return empty_record(empty_record,x.type)||self(self,x.type);});};
+  std::set<id> base_ids;
+  for(auto b:bases) {auto a=ready(b);const auto& bt=checked_type(b);
+   if((bt.category!=type_kind::structure && bt.category!=type_kind::class_type)||!base_ids.insert(b).second)throw std::invalid_argument("base layout unsupported");
+   bool empty=empty_record(empty_record,b);
+   if((bases.size()!=1 && (empty || has_empty_base(has_empty_base,b))))throw std::invalid_argument("complex empty base layout unsupported");
+   // Default MSVC x64 empty base placement permits overlapping member addresses.
+   auto offset=align_up(size,a.alignment);placed.push_back({b,offset});alignment=std::max(alignment,a.alignment);
+   if(!empty){if(a.size>UINT64_MAX-offset)throw std::overflow_error("base layout");size=offset+a.size;}
+  }
   for(auto& m:members) { validate_source(m.source); require(m.who,kind::member); if(G.identities[m.who].scope!=t.who || !names.insert(m.who).second) throw std::invalid_argument("member identity"); auto a=ready(m.type); alignment=std::max(alignment,a.alignment); if(k==type_kind::union_type) { m.offset=0; size=std::max(size,a.size); } else { m.offset=align_up(size,a.alignment); if(a.size>UINT64_MAX-m.offset) throw std::overflow_error("record"); size=m.offset+a.size; } }
   complete_type(w,{align_up(std::max<uint64_t>(size,1),alignment),alignment},std::move(members)); G.types[w].bases=std::move(placed);
  }
- void set_constructor(id w,constructor_program program) {
-  const auto& t=checked_type(w); if(!t.complete || G.constructors.contains(w) || defaults_locked.contains(w)) throw std::invalid_argument("constructor definition");
-  std::set<id> used;
-  for(auto op:program.operations){auto m=std::find_if(t.members.begin(),t.members.end(),[&](const member& v){return v.who==op.member_who;});if(m==t.members.end() || op.parameter>=program.parameters.size() || m->type!=program.parameters[op.parameter] || !used.insert(m->who).second)throw std::invalid_argument("constructor initializer");}
-  for(auto m:t.members)if(checked_type(m.type).category==type_kind::reference&&!used.contains(m.who))throw std::invalid_argument("missing reference initializer");
-  G.constructors.emplace(w,std::move(program));
+ id representation(id w) const { while(checked_type(w).underlying) w=checked_type(w).underlying; return w; }
+ id named_representation(id who,id target,uint8_t q=0,source_ref s={}) {
+  const auto base=checked_type(target);
+  if(base.category!=type_kind::primitive && base.category!=type_kind::pointer && base.category!=type_kind::void_type && !(q && base.complete && (base.category==type_kind::structure || base.category==type_kind::class_type || base.category==type_kind::union_type || base.category==type_kind::enumeration))) throw std::invalid_argument("unsupported nominal or qualified representation");
+  auto w=declare_type(who,base.category,s); auto& t=G.types[w];
+  if(t.underlying){if(t.underlying!=target||t.qualifiers!=q)throw std::invalid_argument("type representation conflict");return w;}
+  if(t.complete||w==target)throw std::invalid_argument("type representation conflict");
+  t.underlying=target;t.qualifiers=q;t.abi=base.abi;t.complete=base.complete;t.target=base.target;if(q){t.members=base.members;t.bases=base.bases;t.defaults=base.defaults;}return w;
  }
+ void declare_constant(id who,id type,int64_t value,source_ref s={}) { validate_source(s); require(who,kind::constant); checked_type(type); for(const auto& c:G.constants)if(c.who==who)throw std::invalid_argument("duplicate constant"); G.constants.push_back({who,type,value,s}); }
  void declare_alias(id who,id target,source_ref s={}) { validate_source(s); require(who,kind::alias); checked_type(target); for(const auto& a:G.aliases) if(a.who==who) { if(a.target!=target) throw std::invalid_argument("alias conflict"); return; } G.aliases.push_back({who,target,s}); }
- id declare_object(id who,id type,source_ref s={}) { validate_source(s); require(who,kind::object); if(!type || type>=G.types.size()) throw std::invalid_argument("object type"); if(auto i=G.object_where.find(who);i!=G.object_where.end()) { if(G.objects[i->second].type!=type) throw std::invalid_argument("object conflict"); return i->second; } auto n=graph::next(G.objects.size()); G.objects.push_back({who,type,false,{},s}); G.object_where.emplace(who,n); return n; }
+ id declare_object(id who,id type,source_ref s={}) { validate_source(s); require(who,kind::object); if(!type || type>=G.types.size() || G.types[type].category==type_kind::void_type) throw std::invalid_argument("object type"); if(auto existing=G.object_where.get(who)) { if(G.objects[existing].type!=type) throw std::invalid_argument("object conflict"); return existing; } auto n=graph::next(G.objects.size()); G.objects.push_back({who,type,false,{},s}); G.object_where.emplace(who,n); return n; }
  // Construction operations are ordered byte writes; later writes override earlier ones.
  void set_defaults(id w,std::vector<init_write> writes) {
   auto a=ready(w); auto& t=G.types[w];
@@ -137,22 +192,25 @@ public:
   defaults_locked.insert(used.begin(),used.end());
   o.storage=SHM.allocate(a);
   apply_defaults(o.type,o.storage,0);
-  for(const auto& w:writes) SHM.write(o.storage,w.offset,w.bytes);
+  
   o.defined=true;
-  for(auto b:overrides) bind({where,b.offset,b.slot},b.target,b.source);
+  for(auto b:overrides) if(!disconnected(b))bind({where,b.offset,b.slot},b.target,b.source);
   construct_defaults(where,o.type,0,overrides);
+  for(const auto& w:writes) SHM.write(o.storage,w.offset,w.bytes);
  }
+ bool is_character_array(id w) const {const auto& t=checked_type(w);if(t.category!=type_kind::array||!t.abi.size)return false;const auto& e=checked_type(representation(t.target));return e.category==type_kind::primitive&&e.abi.size==1&&G.strings.at(G.identities.at(e.who).name)=="char";}
  void set_default_construction(id w,std::vector<default_binding> bindings,std::vector<construction_write> writes={}) {
   ready(w); if(defaults_locked.contains(w)) throw std::invalid_argument("defaults already used");
   if(G.default_bindings.contains(w)||G.construction_writes.contains(w))throw std::invalid_argument("duplicate default construction");
-  for(const auto& b:bindings){validate_source(b.source);if(!b.source.source)throw std::invalid_argument("binding source");if(!contains_endpoint(w,b.offset,b.slot))throw std::invalid_argument("default slot");validate_binding_target(b.slot,b.target,b.relative?w:0);}
-  for(const auto& op:writes){if(checked_type(op.type).category!=type_kind::primitive||!contains_endpoint(w,op.offset,op.type))throw std::invalid_argument("construction write must be scalar member");if(op.copy){if(op.target.type!=op.type)throw std::invalid_argument("construction copy type");validate_target_endpoint(op.target,op.relative?w:0);}else if(op.value.bytes.size()!=ready(op.type).size)throw std::invalid_argument("construction write size");}
+  for(const auto& b:bindings){validate_source(b.source);if(!b.source.source)throw std::invalid_argument("binding source");if(b.destination.indirect){validate_target_endpoint(b.destination,w);if(endpoint_type(b.destination)!=b.slot)throw std::invalid_argument("default indirect slot");}else if(!contains_endpoint(w,b.offset,b.slot))throw std::invalid_argument("default slot");if(!disconnected(b))validate_binding_target(b.slot,b.target,b.relative?w:0);}
+  for(const auto& op:writes){if((checked_type(op.type).category!=type_kind::primitive&&checked_type(op.type).category!=type_kind::enumeration&&(op.copy||!is_character_array(op.type)))||!contains_endpoint(w,op.offset,op.type))throw std::invalid_argument("construction write must be scalar member");if(op.copy){if(op.target.type!=op.type)throw std::invalid_argument("construction copy type");validate_target_endpoint(op.target,op.relative?w:0);}else if(op.value.bytes.size()!=ready(op.type).size)throw std::invalid_argument("construction write size");}
   G.default_bindings.emplace(w,std::move(bindings));G.construction_writes.emplace(w,std::move(writes));
  }
  bool default_reference_ready(id w,uint64_t off=0,std::span<const default_binding> overrides={}) const {
   return reference_ready(w,off,overrides,nullptr);
  }
 private:
+ bool disconnected(const default_binding& b) const {return !b.relative&&!b.target.object&&!b.target.offset&&!b.target.type&&checked_type(b.slot).category==type_kind::reference;}
  struct binding_scope { const std::vector<default_binding>* bindings; uint64_t base; const binding_scope* parent; };
  bool reference_ready(id w,uint64_t off,std::span<const default_binding> overrides,const binding_scope* parent) const {
   const auto& t=checked_type(w);
@@ -169,11 +227,11 @@ private:
   return true;
  }
  void construct_defaults(id obj,id w,uint64_t off,std::span<const default_binding> overrides){
-  const auto& t=checked_type(w);if(t.category==type_kind::array)for(uint64_t i=0;i<t.count;++i)construct_defaults(obj,t.target,off+i*ready(t.target).size,overrides);
-  for(auto b:t.bases)construct_defaults(obj,b.type,off+b.offset,overrides);
-  if(t.category!=type_kind::union_type)for(auto m:t.members)construct_defaults(obj,m.type,off+m.offset,overrides);
-  if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){if(std::any_of(overrides.begin(),overrides.end(),[&](auto v){return v.offset==off+b.offset;}))continue;if(b.relative){b.target.object=obj;b.target.offset+=off;}bind({obj,off+b.offset,b.slot},b.target,b.source);}
-  if(auto i=G.construction_writes.find(w);i!=G.construction_writes.end())for(const auto& op:i->second){endpoint dst{obj,off+op.offset,op.type};if(checked_type(op.type).category!=type_kind::primitive)throw std::invalid_argument("construction write must be scalar");
+  const auto& t=checked_type(w);std::vector<default_binding> inherited;auto own=G.default_bindings.find(w);auto child=overrides;if(own!=G.default_bindings.end()){inherited.assign(overrides.begin(),overrides.end());for(auto b:own->second){b.offset+=off;inherited.push_back(b);}child=inherited;}if(t.category==type_kind::array)for(uint64_t i=0;i<t.count;++i)construct_defaults(obj,t.target,off+i*ready(t.target).size,child);
+  for(auto b:t.bases)construct_defaults(obj,b.type,off+b.offset,child);
+  if(t.category!=type_kind::union_type)for(auto m:t.members)construct_defaults(obj,m.type,off+m.offset,child);
+  if(auto i=G.default_bindings.find(w);i!=G.default_bindings.end())for(auto b:i->second){if(std::any_of(overrides.begin(),overrides.end(),[&](auto v){return !v.destination.indirect&&!b.destination.indirect&&v.offset==off+b.offset;}))continue;if(disconnected(b))continue;if(b.relative){b.target.object=obj;b.target.offset+=off;}if(b.destination.indirect){auto dst=b.destination;dst.object=obj;dst.offset+=off;bind(dst,b.target,b.source);}else bind({obj,off+b.offset,b.slot},b.target,b.source);}
+  if(auto i=G.construction_writes.find(w);i!=G.construction_writes.end())for(const auto& op:i->second){endpoint dst{obj,off+op.offset,op.type};if((checked_type(op.type).category!=type_kind::primitive&&checked_type(op.type).category!=type_kind::enumeration&&(op.copy||!is_character_array(op.type))))throw std::invalid_argument("construction write must be scalar");
    if(!dst.object||!G.objects.at(dst.object).defined)throw std::invalid_argument("undefined construction write target");if(op.copy){auto src=op.target;if(op.relative){src.object=obj;src.offset+=off;}if(!src.object||!G.objects.at(src.object).defined||src.type!=dst.type)throw std::invalid_argument("invalid construction copy");SHM.copy(G.objects[dst.object].storage,dst.offset,G.objects[src.object].storage,src.offset,ready(src.type).size);}else initialize(dst.object,dst.offset,op.value.bytes);
   }
  }
@@ -216,14 +274,15 @@ private:
  void validate_binding_target(id slot,endpoint to,id relative_type=0) const {
   const auto& t=checked_type(slot);
   if(!t.complete||(t.category!=type_kind::pointer&&t.category!=type_kind::reference))throw std::invalid_argument("binding slot");
-  if(relative_type||to.object){validate_target_endpoint(to,relative_type);if(t.target!=to.type)throw std::invalid_argument("binding type");}
+  if(relative_type||to.object){validate_target_endpoint(to,relative_type);if(to.indirect){auto t=to.type;for(auto step:G.indirect_paths.at(to.indirect)){const auto& r=checked_type(t);if(r.category!=type_kind::reference||!contains_endpoint(r.target,step.offset,step.type))throw std::invalid_argument("indirect endpoint");t=step.type;}}if(!binding_type_compatible(slot,endpoint_type(to)))throw std::invalid_argument("binding type");}
   else if(t.category==type_kind::reference||to.offset||to.type)throw std::invalid_argument("null binding");
  }
 public:
  void bind(endpoint from,endpoint to,source_ref source) {
   validate_source(source);if(!source.source)throw std::invalid_argument("binding source");
-  validate_target_endpoint(from);validate_binding_target(from.type,to);
-  for(auto& l:G.links) if(l.from.object==from.object && l.from.offset==from.offset) {
+  validate_target_endpoint(from);validate_binding_target(endpoint_type(from),to);
+  if(from.indirect){G.links.push_back({from,to,source});return;}
+  for(auto& l:G.links) if(!l.from.indirect&&l.from.object==from.object && l.from.offset==from.offset) {
    auto a=std::pair{l.source.source,l.source.offset}, b=std::pair{source.source,source.offset};
    if(a==b) throw std::invalid_argument("duplicate binding order");
    G.binding_warnings.push_back(a<b?binding_warning{l.source,source}:binding_warning{source,l.source});
@@ -234,8 +293,29 @@ public:
  // Encode relocatable offsets + 1, zero is null. Not a native pointer image.
  void resolve_bindings() {
   for(const auto& l:G.links) if(!G.objects[l.from.object].defined || (l.to.object && !G.objects[l.to.object].defined)) throw std::invalid_argument("unresolved binding");
+  std::vector<decltype(G.links)::value_type> pending;
+  for(const auto& l:G.links)if(l.from.indirect)pending.push_back(l);
+  std::erase_if(G.links,[](const auto& l){return l.from.indirect!=0;});
+  std::set<std::pair<id,uint64_t>> anchors;
+  auto follow_anchor=[&](auto&& self,endpoint e,std::set<std::pair<id,uint64_t>>& seen)->endpoint {
+   if(!e.object)return {};
+   if(e.indirect){auto path=e.indirect;e.indirect=0;for(auto step:G.indirect_paths.at(path)){e=self(self,e,seen);if(!e.object)return {};e.offset+=step.offset;e.type=step.type;validate_target_endpoint(e);}}
+   if(checked_type(e.type).category!=type_kind::reference)return e;
+   auto key=std::pair{e.object,e.offset};anchors.insert(key);if(!seen.insert(key).second)throw std::invalid_argument("reference alias cycle");
+   auto it=std::find_if(G.links.begin(),G.links.end(),[&](const auto& l){return l.from.object==e.object&&l.from.offset==e.offset;});
+   auto result=it==G.links.end()?endpoint{}:self(self,it->to,seen);seen.erase(key);return result;
+  };
+  for(auto& l:pending){auto e=l.from;auto path=e.indirect;e.indirect=0;std::set<std::pair<id,uint64_t>> seen;for(auto step:G.indirect_paths.at(path)){e=follow_anchor(follow_anchor,e,seen);if(!e.object)break;e.offset+=step.offset;e.type=step.type;validate_target_endpoint(e);}l.from=e;}
+  for(const auto& l:pending)if(l.from.object){if(anchors.contains({l.from.object,l.from.offset}))throw std::invalid_argument("indirect destination modifies traversal anchor");bind(l.from,l.to,l.source);}
   for(const auto& l:G.links) {
-   uint64_t value=l.to.object?G.objects[l.to.object].storage.offset+l.to.offset+1:0;
+   std::set<std::pair<id,uint64_t>> seen;
+   auto resolve=[&](auto&& self,endpoint e)->endpoint {
+    if(!e.object)return {};
+    auto follow=[&](endpoint r)->endpoint {auto key=std::pair{r.object,r.offset};if(!seen.insert(key).second)throw std::invalid_argument("reference alias cycle");auto it=std::find_if(G.links.begin(),G.links.end(),[&](const auto& x){return x.from.object==r.object&&x.from.offset==r.offset;});auto result=it==G.links.end()?endpoint{}:self(self,it->to);seen.erase(key);return result;};
+    if(e.indirect){auto path=e.indirect;e.indirect=0;for(auto step:G.indirect_paths.at(path)){e=follow(e);if(!e.object)return {};e.offset+=step.offset;e.type=step.type;validate_target_endpoint(e);}}
+    if(checked_type(e.type).category==type_kind::reference)return follow(e);return e;
+   };
+   auto target=resolve(resolve,l.to);uint64_t value=target.object?G.objects[target.object].storage.offset+target.offset+1:0;
    std::byte bytes[8]; for(unsigned i=0;i<8;++i) bytes[i]=static_cast<std::byte>((value>>(8*i))&255);
    SHM.write(G.objects[l.from.object].storage,l.from.offset,bytes);
   }

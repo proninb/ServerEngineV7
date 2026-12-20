@@ -1,4 +1,4 @@
-#include "server_engine/source/source_context.hpp"
+#include "../server_engine/source_compiler/source_context.hpp"
 #include "diagnostics/diagnostic_formatter.hpp"
 #include <chrono>
 #include <iostream>
@@ -39,7 +39,7 @@ int main(int argc,char** argv){try{
  if(argc>=4){std::string_view s(argv[3]);auto r=std::from_chars(s.data(),s.data()+s.size(),requested);if(r.ec!=std::errc{}||r.ptr!=s.data()+s.size()||!requested||requested>256)throw std::runtime_error("workers must be 1..256");}
  const bool fingerprint=argc==5&&std::string_view(argv[4])=="--fingerprint";
  if(argc==5&&!fingerprint)throw std::runtime_error("unknown qualification option");
- source_store store;std::map<fs::path,uint32_t> ids;std::vector<uint32_t> entries;uint64_t bytes=0;auto start=clock_type::now();
+ source_store store;se7::flat_index<fs::path,uint32_t> ids;std::vector<uint32_t> entries;uint64_t bytes=0;auto start=clock_type::now();
  auto read=[&](const char* path,auto fn){std::ifstream in(path);if(!in)throw std::runtime_error("cannot open list");std::string line;while(std::getline(in,line)){if(!line.empty()&&line.back()=='\r')line.pop_back();if(!line.empty())fn(fs::weakly_canonical(utf8_path(line)));}};
  read(argv[1],[&](const fs::path& p){if(ids.contains(p))return;auto id=static_cast<uint32_t>(ids.size()+1);bytes+=store.load(id,p).bytes->size();ids.emplace(p,id);});store.seal();
  read(argv[2],[&](const fs::path& p){entries.push_back(ids.at(p));});if(entries.empty()||entries.size()>UINT32_MAX)throw std::runtime_error("invalid entries");

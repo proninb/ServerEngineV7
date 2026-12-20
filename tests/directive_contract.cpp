@@ -1,4 +1,4 @@
-#include "server_engine/source/source_context.hpp"
+#include "../server_engine/source_compiler/source_context.hpp"
 #include <iostream>
 using namespace se7::source;
 void check(bool b){if(!b)throw std::runtime_error("directive contract");}
