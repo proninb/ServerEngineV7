@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include "ownership_audit.hpp"
 #include <optional>
 #include <string_view>
 #include <string>
@@ -15,8 +16,8 @@ template<class A,class B> struct flat_hash<std::pair<A,B>> {size_t operator()(co
 // Dense entries and open-addressed slot indices; zero means empty. No nodes.
 template<class K,class V,class H=flat_hash<K>> class flat_index {
  using entry=std::pair<K,V>; std::vector<entry> entries; std::vector<size_t> slots;
- template<class Q> size_t locate(const Q& k) const {auto p=H{}(k)&(slots.size()-1);while(slots[p] && !(entries[slots[p]-1].first==k))p=(p+1)&(slots.size()-1);return p;}
- void rebuild(size_t n){std::vector<size_t> fresh(n);slots.swap(fresh);for(size_t i=0;i<entries.size();++i)slots[locate(entries[i].first)]=i+1;}
+ template<class Q> size_t locate(const Q& k) const {SE7_COUNT(index_locates,1); SE7_COUNT(index_probes,1);auto p=H{}(k)&(slots.size()-1);while(slots[p] && !(entries[slots[p]-1].first==k)){SE7_COUNT(index_probes,1);p=(p+1)&(slots.size()-1);}return p;}
+ void rebuild(size_t n){SE7_COUNT(index_rebuilds,1);SE7_COUNT(index_rehashed,entries.size());std::vector<size_t> fresh(n);slots.swap(fresh);for(size_t i=0;i<entries.size();++i){SE7_COUNT(index_locates,1);SE7_COUNT(index_probes,1);auto p=H{}(entries[i].first)&(slots.size()-1);while(slots[p]){SE7_COUNT(index_probes,1);p=(p+1)&(slots.size()-1);}slots[p]=i+1;}}
 public:
  using iterator=typename std::vector<entry>::iterator; using const_iterator=typename std::vector<entry>::const_iterator;
  auto end(){return entries.end();} auto end() const{return entries.end();} auto begin(){return entries.begin();} auto begin() const{return entries.begin();} size_t size() const{return entries.size();}
@@ -25,8 +26,26 @@ public:
  auto find(const K& k){return find<K>(k);} auto find(const K& k) const{return find<K>(k);}
  bool contains(const K& k) const{return find(k)!=end();}
  const V& at(const K& k) const{auto i=find(k);if(i==end())throw std::out_of_range("flat index");return i->second;}
- std::pair<iterator,bool> emplace(K k,V v){auto i=find(k);if(i!=end())return {i,false};if(slots.empty()||entries.size()+1>slots.size()/2)rebuild(slots.empty()?16:slots.size()*2);auto p=locate(k);entries.emplace_back(std::move(k),std::move(v));slots[p]=entries.size();return {entries.end()-1,true};}
- void insert_or_assign(K k,V v){auto i=find(k);if(i!=end())i->second=std::move(v);else emplace(std::move(k),std::move(v));}
+ // Locate once in the current table; only growth invalidates the slot.
+ std::pair<iterator,bool> emplace(K k,V v){
+  if(slots.empty())rebuild(16);
+  auto p=locate(k);
+  if(slots[p])return {begin()+static_cast<ptrdiff_t>(slots[p]-1),false};
+  return append_at(p,std::move(k),std::move(v));
+ }
+ void insert_or_assign(K k,V v){
+  if(slots.empty())rebuild(16);
+  auto p=locate(k);
+  if(slots[p])entries[slots[p]-1].second=std::move(v);
+  else append_at(p,std::move(k),std::move(v));
+ }
+private:
+ std::pair<iterator,bool> append_at(size_t p,K&& k,V&& v){
+  if(entries.size()+1>slots.size()/2){rebuild(slots.size()*2);p=locate(k);}
+  SE7_COUNT(index_entry_growth,entries.size()==entries.capacity());
+  entries.emplace_back(std::move(k),std::move(v));slots[p]=entries.size();return {entries.end()-1,true};
+ }
+public:
  void erase(iterator i){entries.erase(i);rebuild(slots.size());}
 };
 }

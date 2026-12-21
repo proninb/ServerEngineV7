@@ -18,6 +18,13 @@ namespace fs=std::filesystem;
 using clock_type=std::chrono::steady_clock;
 static fs::path utf8_path(std::string_view s){return fs::path(std::u8string(s.begin(),s.end()));}
 static double ms(clock_type::time_point t){return std::chrono::duration<double,std::milli>(clock_type::now()-t).count();}
+static uint64_t private_peak(){
+#ifdef _WIN32
+ PROCESS_MEMORY_COUNTERS_EX p{};p.cb=sizeof(p);return GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&p),sizeof(p))?p.PeakPagefileUsage:0;
+#else
+ return 0;
+#endif
+}
 static uint64_t peak(){
 #ifdef _WIN32
  PROCESS_MEMORY_COUNTERS p{};p.cb=sizeof(p);return GetProcessMemoryInfo(GetCurrentProcess(),&p,sizeof(p))?p.PeakWorkingSetSize:0;
@@ -52,6 +59,9 @@ int main(int argc,char** argv){try{
   cw::server::format_diagnostics(std::cout,d);if(!ok)break;++passed;
  }
  const auto& g=model.semantic();size_t complete=0,records=0;for(size_t i=1;i<g.types.size();++i){const auto& t=g.types[i];if(t.complete){++complete;if(t.category==se7::type_kind::structure||t.category==se7::type_kind::class_type||t.category==se7::type_kind::union_type)++records;}}
+ size_t members=0,bindings=0,writes=0; for(const auto& t:g.types)members+=t.members.size(); for(const auto& x:g.default_bindings)bindings+=x.second.size(); for(const auto& x:g.construction_writes)writes+=x.second.size();
+ std::cout<<"members="<<members<<" bindings="<<bindings<<" writes="<<writes<<" peak_commit_bytes="<<private_peak()<<'\n';
  std::cout<<"passed_entries="<<passed<<" total_entries="<<entries.size()<<" complete_types="<<complete<<" record_types="<<records<<" objects="<<g.objects.size()-1<<" links="<<g.links.size()<<" shm_bytes="<<model.physical().view().size()<<" parse_ms="<<parse_ms<<" peak_rss_bytes="<<peak()<<'\n';
+ se7::ownership::report(std::cout);
  std::cout<<(passed==entries.size()?"HEADER_AUDIT_PASS_SCOPED":"HEADER_AUDIT_BLOCKED")<<std::endl;return passed==entries.size()?0:2;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 3;}}

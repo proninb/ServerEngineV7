@@ -98,3 +98,9 @@ add_test(NAME v7_template_contract COMMAND v7_template_contract)
 add_executable(v7_project_compiler_contract tests/project_compiler_contract.cpp)
 target_link_libraries(v7_project_compiler_contract PRIVATE v7_diagnostics)
 add_test(NAME v7_project_compiler_contract COMMAND v7_project_compiler_contract)
+
+target_compile_definitions(v7_header_audit PRIVATE SE7_OWNERSHIP_AUDIT=1)
+
+add_executable(v7_flat_index_contract tests/flat_index_contract.cpp)
+target_include_directories(v7_flat_index_contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME v7_flat_index_contract COMMAND v7_flat_index_contract)
