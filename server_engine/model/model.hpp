@@ -10,6 +10,10 @@
 #include <limits>
 #include <span>
 #include <set>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include "construction_value.hpp"
 #include <compare>
 #include <algorithm>
 namespace se7 {
@@ -39,7 +43,26 @@ struct project_node { id who{}, parent{}; };
 struct physical_file { id path{}; };
 struct source_entry { id node{}, file{}, scope{}; };
 struct identity_hash { size_t operator()(const identity& k) const {return mix_key(mix_key(k.scope)^mix_key(k.name+size_t(0x9e3779b9))^mix_key(static_cast<size_t>(k.category)));} };
+using binding_destination = std::pair<id, uint64_t>;
+using binding_order = std::pair<id, uint32_t>;
+struct initialization_apply_result {
+ static constexpr id invalid_slot=UINT32_MAX;
+ id slot{invalid_slot};
+ bool existed{};
+ bool applied{};
+};
+struct object_initialization {
+ endpoint target;
+ cw::server::construction_value value;
+};
 struct graph {
+ std::vector<object_initialization> initializations;
+ std::map<std::tuple<id,uint64_t,id>,id> initialization_index;
+
+ id link_at_target(id object,uint64_t offset) const {
+  auto it=link_target_index.find({object,offset});
+  return it==link_target_index.end() ? 0 : next(it->second+1);
+ }
  std::vector<project_node> project_nodes{1};
  std::vector<physical_file> files{1};
  std::vector<source_entry> sources{1};
@@ -50,6 +73,9 @@ struct graph {
  std::vector<type> types{1}; std::vector<object> objects{1};
  std::vector<std::vector<indirect_step>> indirect_paths{1};
  std::vector<link> links; std::vector<binding_warning> binding_warnings; std::vector<alias> aliases; std::vector<constant> constants;
+ std::map<binding_destination, size_t> link_target_index;
+ std::map<size_t, std::map<binding_order, link>> competing_bindings;
+ std::vector<link> pending_bindings;
  // WHO is dense; zero denotes an identity without a type/object record.
  struct where_index {
   std::vector<id> values{0};
@@ -78,6 +104,7 @@ public:
 };
 class project_model {
  graph G; shm_image SHM;
+ std::mutex initialization_commit;
  void require(id who,kind k) const { if(!who || who>=G.identities.size() || G.identities[who].category!=k) throw std::invalid_argument("WHO category"); }
 public:
  void set_index_member(id w,member m) { if(checked_type(m.type).category!=type_kind::array)throw std::invalid_argument("index member must be an array"); G.indexed_members.emplace(w,m); }
@@ -337,37 +364,77 @@ public:
  void bind(endpoint from,endpoint to,source_ref source) {
   validate_source(source);if(!source.source)throw std::invalid_argument("binding source");
   validate_target_endpoint(from);validate_binding_target(endpoint_type(from),to);
-  if(from.indirect){G.links.push_back({from,to,source});return;}
-  for(auto& l:G.links) if(!l.from.indirect&&l.from.object==from.object && l.from.offset==from.offset) {
-   auto a=std::pair{l.source.source,l.source.offset}, b=std::pair{source.source,source.offset};
-   if(a==b) throw std::invalid_argument("duplicate binding order");
-   G.binding_warnings.push_back(a<b?binding_warning{l.source,source}:binding_warning{source,l.source});
-   if(a<b) l={from,to,source}; return;
+  link candidate{from,to,source};
+  if (from.indirect) {
+   G.pending_bindings.push_back(candidate);
+   return;
   }
-  G.links.push_back({from,to,source});
+  const binding_destination key{from.object,from.offset};
+  const auto current=G.link_target_index.find(key);
+  if (current==G.link_target_index.end()) {
+   const auto slot=G.links.size();
+   G.links.push_back(candidate);
+   try {
+    G.link_target_index.emplace(key,slot);
+   } catch (...) {
+    G.links.pop_back();
+    throw;
+   }
+   return;
+  }
+  const auto slot=current->second;
+  auto& winner=G.links[slot];
+  const binding_order order{source.source,source.offset};
+  const binding_order winner_order{winner.source.source,winner.source.offset};
+  if (order==winner_order) throw std::invalid_argument("duplicate binding order");
+  auto history=G.competing_bindings.find(slot);
+  if (history==G.competing_bindings.end()) {
+   std::map<binding_order,link> candidates;
+   candidates.emplace(winner_order,winner);
+   candidates.emplace(order,candidate);
+   G.competing_bindings.emplace(slot,std::move(candidates));
+  } else if (!history->second.emplace(order,candidate).second) {
+   throw std::invalid_argument("duplicate binding order");
+  }
+  if (winner_order<order) winner=candidate;
  }
  // Encode relocatable offsets + 1, zero is null. Not a native pointer image.
  void resolve_bindings() {
-  for(const auto& l:G.links) if(!G.objects[l.from.object].defined || (l.to.object && !G.objects[l.to.object].defined)) throw std::invalid_argument("unresolved binding");
-  std::vector<decltype(G.links)::value_type> pending;
-  for(const auto& l:G.links)if(l.from.indirect)pending.push_back(l);
-  std::erase_if(G.links,[](const auto& l){return l.from.indirect!=0;});
+  const auto validate_defined=[&](const link& l) {
+   if(!G.objects[l.from.object].defined || (l.to.object && !G.objects[l.to.object].defined))
+    throw std::invalid_argument("unresolved binding");
+  };
+  for (const auto& l:G.links) validate_defined(l);
+  for (const auto& l:G.pending_bindings) validate_defined(l);
+  auto pending=G.pending_bindings;
   std::set<std::pair<id,uint64_t>> anchors;
   auto follow_anchor=[&](auto&& self,endpoint e,std::set<std::pair<id,uint64_t>>& seen)->endpoint {
    if(!e.object)return {};
    if(e.indirect){auto path=e.indirect;e.indirect=0;for(auto step:G.indirect_paths.at(path)){e=self(self,e,seen);if(!e.object)return {};e.offset+=step.offset;e.type=step.type;validate_target_endpoint(e);}}
    if(checked_type(e.type).category!=type_kind::reference)return e;
    auto key=std::pair{e.object,e.offset};anchors.insert(key);if(!seen.insert(key).second)throw std::invalid_argument("reference alias cycle");
-   auto it=std::find_if(G.links.begin(),G.links.end(),[&](const auto& l){return l.from.object==e.object&&l.from.offset==e.offset;});
-   auto result=it==G.links.end()?endpoint{}:self(self,it->to,seen);seen.erase(key);return result;
+   auto it=G.link_target_index.find(key);
+   auto result=it==G.link_target_index.end()?endpoint{}:self(self,G.links[it->second].to,seen);seen.erase(key);return result;
   };
   for(auto& l:pending){auto e=l.from;auto path=e.indirect;e.indirect=0;std::set<std::pair<id,uint64_t>> seen;for(auto step:G.indirect_paths.at(path)){e=follow_anchor(follow_anchor,e,seen);if(!e.object)break;e.offset+=step.offset;e.type=step.type;validate_target_endpoint(e);}l.from=e;}
   for(const auto& l:pending)if(l.from.object){if(anchors.contains({l.from.object,l.from.offset}))throw std::invalid_argument("indirect destination modifies traversal anchor");bind(l.from,l.to,l.source);}
+  G.pending_bindings.clear();
+  std::vector<binding_warning> warnings;
+  for (const auto& [slot,candidates]:G.competing_bindings) {
+   const auto& winner=G.links[slot];
+   for (auto candidate=candidates.begin(); candidate!=std::prev(candidates.end()); ++candidate)
+    warnings.push_back({candidate->second.source,winner.source});
+  }
+  std::sort(warnings.begin(),warnings.end(),[](const auto& a,const auto& b) {
+   return std::pair{binding_order{a.previous.source,a.previous.offset},binding_order{a.winner.source,a.winner.offset}}
+        < std::pair{binding_order{b.previous.source,b.previous.offset},binding_order{b.winner.source,b.winner.offset}};
+  });
+  G.binding_warnings.swap(warnings);
   for(const auto& l:G.links) {
    std::set<std::pair<id,uint64_t>> seen;
    auto resolve=[&](auto&& self,endpoint e)->endpoint {
     if(!e.object)return {};
-    auto follow=[&](endpoint r)->endpoint {auto key=std::pair{r.object,r.offset};if(!seen.insert(key).second)throw std::invalid_argument("reference alias cycle");auto it=std::find_if(G.links.begin(),G.links.end(),[&](const auto& x){return x.from.object==r.object&&x.from.offset==r.offset;});auto result=it==G.links.end()?endpoint{}:self(self,it->to);seen.erase(key);return result;};
+    auto follow=[&](endpoint r)->endpoint {auto key=std::pair{r.object,r.offset};if(!seen.insert(key).second)throw std::invalid_argument("reference alias cycle");auto it=G.link_target_index.find(key);auto result=it==G.link_target_index.end()?endpoint{}:self(self,G.links[it->second].to);seen.erase(key);return result;};
     if(e.indirect){auto path=e.indirect;e.indirect=0;for(auto step:G.indirect_paths.at(path)){e=follow(e);if(!e.object)return {};e.offset+=step.offset;e.type=step.type;validate_target_endpoint(e);}}
     if(checked_type(e.type).category==type_kind::reference)return follow(e);return e;
    };
@@ -376,6 +443,65 @@ public:
    SHM.write(G.objects[l.from.object].storage,l.from.offset,bytes);
   }
  }
+ // Workers prepare values independently. Only the dense slot decision and commit
+ // are serialized. The policy must not re-enter this model.
+ template<class Decision>
+ initialization_apply_result apply_resolved_initialization(
+     endpoint target, cw::server::construction_value value, Decision decide) {
+  using cw::server::construction_kind;
+  if (target.indirect || !valid_construction(value))
+   throw std::invalid_argument("invalid initialization");
+  validate_target_endpoint(target);
+  const auto& object=G.objects.at(target.object);
+  const auto& type=checked_type(target.type);
+  const auto width=ready(target.type).size;
+  const bool patch=value.kind==construction_kind::byte_patch;
+  if (!object.defined || width>8 ||
+      (type.category!=type_kind::primitive && type.category!=type_kind::enumeration &&
+       !(patch && is_character_array(target.type))))
+   throw std::invalid_argument("initialization target");
+  switch (value.kind) {
+   case construction_kind::zero:
+   case construction_kind::signed_integer:
+   case construction_kind::unsigned_integer:
+   case construction_kind::real:
+    break;
+   case construction_kind::byte_patch:
+    if (value.operand>>width) throw std::invalid_argument("patch extent");
+    break;
+   default:
+    throw std::invalid_argument("initialization kind");
+  }
+
+  std::lock_guard lock(initialization_commit);
+  const auto key=std::tuple{target.object,target.offset,target.type};
+  auto& records=G.initializations;
+  auto found=G.initialization_index.find(key);
+  const bool existed=found!=G.initialization_index.end();
+  const id slot=existed ? found->second : graph::next(records.size());
+  if (slot==initialization_apply_result::invalid_slot) throw std::overflow_error("initialization slot");
+  decltype(G.initialization_index) prepared;
+  if (!existed) {
+   if (records.size()==records.capacity())
+    records.reserve(std::max<size_t>(8,records.size()*2));
+   prepared.emplace(key,slot);
+  }
+  if (!decide(slot,existed)) return existed ? initialization_apply_result{slot,true,false} : initialization_apply_result{};
+  if (existed) {
+   auto& stored=records[slot].value;
+   stored=merge_byte_patch(stored,value);
+  } else {
+   G.initialization_index.insert(prepared.extract(prepared.begin()));
+   records.push_back({target,value});
+  }
+  for (unsigned byte=0;byte<width;++byte) {
+   if (patch && !(value.operand & (1u<<byte))) continue;
+   const auto data=static_cast<std::byte>((value.bits()>>(8*byte)) & 255);
+   SHM.write(object.storage,target.offset+byte,{&data,1});
+  }
+  return {slot,existed,true};
+ }
+
  void initialize(id where,uint64_t offset,std::span<const std::byte> value) { auto& o=G.objects.at(where); if(!o.defined) throw std::invalid_argument("undefined object"); SHM.write(o.storage,offset,value); }
 };
 }

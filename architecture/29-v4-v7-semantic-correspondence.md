@@ -1,0 +1,28 @@
+# Проверка соответствия семантики V4 → V7
+
+Инвентаризация сверена с объявлениями в `ServerEngineV4/server_engine/project/graph/graph.hpp` и `project/semantic/identity.hpp`, а наличие примитивов V7 — с [model.hpp](../server_engine/model/model.hpp). Указанные примитивы V7 — точки проверки. Эквивалентность ещё не установлена. Поля, перечисленные как переносимые, входят в контракт кандидата до проверки их потребителей.
+
+| Запись или поле V4 | Представление в кандидате V7 | Точка проверки в текущей V7 и критерий |
+| --- | --- | --- |
+| `identity_record.parent/name`, packed WHO, таблица locations, type/object identities | Реестр V4, String Table, единый WHERE и обратный WHO; provenance отдельно | `graph` и `project_model`; одноимённые сущности в разных областях, DELETE и RE-ADD |
+| `type_entry.members/bases/kind/record_kind/flags`, enum handles | Специализированные TYPE. Сохранить вид record, defined, polymorphic, class layout flags, enum scoped/fixed/body и фактический underlying, включая intrinsic alias и nominal scalar | `type`, `complete_type`, `ready`; сравнить scoped lookup, ABI и обработку неподдерживаемых flags |
+| `derived_type_record`, canonical index, `type_ref` | Кодирование и канонизация V4, пулы по категориям | Текущий `type` хранит target/count/qualifiers; проверить уровни qualifiers, дубли регистрации и forward pointer |
+| `base_record.type/access/flags` | BASE с исходным типом, access, virtual и подготовленным смещением там, где применимо | `base_member` и разрешение базового подобъекта; неоднозначные пути, порядок баз, неподдерживаемое virtual inheritance |
+| `member_record.name/type/access`, member name index | MEMBER с именем, типом и access; индекс поиска восстанавливается из объявлений; provenance и initializer доступны по идентичности объявления | `member`, `complete_type`; поиск унаследованного члена и сохранение диагностики исходного объявления после UPDATE |
+| `object_entry.type/state`, object identities | OBJECT с WHO, named type, definition state, признаком internal static и наличием явного initializer; положение construction entry может меняться | `object` и `location`; сравнить исходный initializer, shared static identity и SHM |
+| `member_construction`, `object_construction`, `construction_value` | Упорядоченные типизированные операции с исходным kind, payload, операндами и provenance; отсутствие операции кодирует default только при совпадении семантики | `construction_writer`, `construct_defaults`; проверить каждую альтернативу значения V4 и эквивалентность итоговых байтов и связей |
+| `object_initialization_record.target/value`, initialization target index и `initialization_apply_result` | Явная операция над typed endpoint с порядком; производный индекс; сохранить наблюдаемые результаты existed/applied/slot там, где используются | `initialize` покрывает запись байтов; требуется apply API с решением до изменения, стабильным slot при accept, сохранением G и SHM при reject и эквивалентом merge_byte_patch |
+| `endpoint_ref`, `endpoint_path_record.steps/root_type/value_type`, `endpoint_path_step.kind/value`, `object_endpoint` | Семантический typed endpoint и подготовленная программа; шаги и типы доступны при регенерации и диагностике | `endpoint` и `indirect_step`; сверить root/nested/member/array и порядок динамических шагов |
+| `link_record.source/target`, link target index | Назначение с typed operands, provenance и порядком; подготовленная связь и производный индекс победителя | `bind` и `resolve_bindings`; проверка всех порядков подачи трёх назначений, сохранение WHERE при rebind и отдельный тест восстановления при удалении победителя. Контракт V4 закреплён в rebind_resolved_link |
+| Path hashes и индексы, reserved bytes | Хеши и индексы производны от логических ключей. Байты padding исключаются после проверки layout, сериализации и всех потребителей | Сравнить детерминизм, lookup и границы формата на сохранённых проектах |
+
+Для завершения матрицы каждая строка должна получить привязку к конкретному API и алгоритму V7, тест на диагностику или SHM и результат прогона. Для каждого исключённого поля или варианта `construction_value` нужна ссылка на потребителя и проверка эквивалентного представления. Следующий обход охватывает Graph Delta, объявления вне `graph.hpp`, persistence и runtime-адаптеры. Изменения allocator и упаковки следует оценивать после этой сверки на полном семантическом ядре.
+
+## Сквозные проверки
+
+1. Для BASE/FB из аудита воспроизводятся два экземпляра. Для каждого проверяются объявление SP, маршрут до BASE, provenance записи 200, выбор Sensor2, чтение SP при записи Value и значения SP/Value, равные 200 при указанном порядке. UPDATE конструктора BASE должен обнаружить обе зависимости. Если какая-либо операция не поддержана контрактом V4, фиксируется соответствующая диагностика и открывается отдельный вопрос о расширении поддержки.
+2. Для повторяющегося A с X, Y и R проверяются чтение X для Y и связь R с X того же элемента на первом, среднем и последнем элементе массива. Сравниваются обычное исполнение и допустимая оптимизация.
+3. Для трёх назначений одного binding проверяются происхождение каждого, победитель D и восстановление C после удаления D. Параллельное поступление записей в разных порядках даёт одинаковые связи и диагностику.
+4. Для каскада A → B → C проверяются ABI, array stride, construction, размещения, связи и внешние представления. Вставка члена перед X сохраняет значение X по подтверждённому маршруту даже при новом локальном индексе. Проверяются откат и чтение одного поколения.
+5. Для взаимных forward pointers, повторного общего header, конфликтного определения и ошибки владельца проверяются готовность, один опубликованный ABI и отсутствие блокировки пула.
+
