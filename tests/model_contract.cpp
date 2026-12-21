@@ -2,6 +2,7 @@
 #include <array>
 #include <chrono>
 #include <thread>
+#include <barrier>
 #include <iostream>
 using namespace se7;
 void check(bool b) { if(!b) throw std::runtime_error("contract"); }
@@ -49,6 +50,54 @@ void initialization_decision_contract() {
  check(result.slot==0 && result.applied && result.existed);
  check(p.semantic().initializations[0].value.bits()==0x907);
  check(p.physical().view()[0]==std::byte{7} && p.physical().view()[1]==std::byte{9});
+ const auto scalar=construction_value::constant(construction_kind::unsigned_integer,0x11223344);
+ p.apply_resolved_initialization(target,scalar,accept);
+ p.apply_resolved_initialization(target,first,accept);
+ const auto replay=p.declare_object(p.who(root,"replay",kind::object),integer);
+ p.define_object(replay);
+ const auto saved=p.semantic().initializations.at(0).value;
+ p.apply_resolved_initialization({replay,0,integer},saved,[](bool){return true;});
+ const auto bytes=p.physical().view();
+ check(saved.bits()==0x11223307 && std::equal(bytes.begin(),bytes.begin()+4,bytes.begin()+4));
+}
+void dynamic_binding_contract() {
+ project_model model;
+ const auto root=model.who(0,"root",kind::project);
+ auto type=[&](const char* name,type_kind kind) {
+  return model.declare_type(model.who(root,name,se7::kind::type),kind);
+ };
+ const auto integer=type("int",type_kind::primitive);
+ model.complete_type(integer,{4,4});
+ const auto input=type("input",type_kind::pointer);
+ model.complete_indirect(input,integer);
+ const auto reference=type("reference",type_kind::reference);
+ model.complete_indirect(reference,input);
+ auto object=[&](const char* name,id t) {
+  auto result=model.declare_object(model.who(root,name,kind::object),t);
+  model.define_object(result);
+  return result;
+ };
+ const auto a=object("A",reference), b=object("B",input), c=object("C",input), x=object("X",integer);
+ const auto path=model.add_indirect_path({{0,input}});
+ const endpoint indirect{a,0,reference,path};
+ model.bind({a,0,reference},{b,0,input},{1,1});
+ model.bind(indirect,{x,0,integer},{2,1});
+ model.resolve_bindings();
+ const auto& g=model.semantic();
+ auto connected=[&](id o){return model.physical().view()[g.objects[o].storage.offset]!=std::byte{};};
+ check(connected(b) && !connected(c));
+ model.bind({a,0,reference},{c,0,input},{3,1});
+ model.resolve_bindings();
+ check(!connected(b) && connected(c));
+ const auto handle=g.link_at_target(c,0);
+ model.resolve_bindings();
+ check(handle && g.link_at_target(c,0)==handle);
+ model.bind(indirect,{x,0,integer},{2,1});
+ const auto count=g.links.size();
+ for (int attempt=0;attempt<2;++attempt) {
+  rejects([&]{model.resolve_bindings();});
+  check(g.links.size()==count && g.link_at_target(c,0)==handle && connected(c));
+ }
 }
 void concurrent_initialization_contract() {
  project_model model;
@@ -62,13 +111,17 @@ void concurrent_initialization_contract() {
  }
  std::array<initialization_apply_result,64> results{};
  {
+  std::barrier rendezvous(8);
   std::array<std::jthread,8> workers;
   for (size_t worker=0;worker<workers.size();++worker) {
    workers[worker]=std::jthread([&,worker] {
     for (size_t index=worker;index<objects.size();index+=workers.size()) {
      const auto value=cw::server::construction_value::constant(cw::server::construction_kind::signed_integer,index+1);
      results[index]=model.apply_resolved_initialization({objects[index],0,integer},value,
-      [index](id,bool){return index%3!=0;});
+      [&](bool){
+       if (index<8) rendezvous.arrive_and_wait();
+       return index%3!=0;
+      });
     }
    });
   }
@@ -123,6 +176,10 @@ void binding_order_contract() {
   for (unsigned index=0;index<2;++index)
    check(g.binding_warnings[index].previous.source==index+1 && g.binding_warnings[index].winner.source==3);
   rejects([&]{model.bind({destination,0,pointer},{targets[0],0,integer},{1,1});});
+  check(model.remove_binding({destination,0,pointer},{3,1}));
+  model.resolve_bindings();
+  check(g.link_at_target(destination,0)==1 && g.links[0].to.object==targets[1]);
+  check(g.binding_warnings.size()==1 && g.binding_warnings[0].winner.source==2);
  } while (std::next_permutation(order.begin(),order.end()));
 }
 void project_source_contract() {
@@ -154,4 +211,4 @@ void construction_scale_contract() {
  auto v=p.physical().view();check(v.size()==800000);for(size_t j=0;j<v.size();j+=4)check(v[j]==std::byte{7});
  std::cout<<"CONSTRUCTION_100000_MS "<<ms<<" (identity + allocation + initialization; no links)\n";
 }
-int main() { concurrent_initialization_contract(); initialization_decision_contract(); construction_scale_contract(); project_source_contract(); binding_contract(); binding_order_contract(); abi_contract(); construction_contract(); project_model p; auto root=p.who(0,"project",kind::project); auto f=p.declare_type(p.who(root,"float",kind::type),type_kind::primitive); p.complete_type(f,{4,4}); auto bw=p.who(root,"BLOCK",kind::type); auto b=p.declare_type(bw,type_kind::structure); auto x=p.who(root,"B1",kind::object); auto o=p.declare_object(x,b); rejects([&]{p.define_object(o);}); check(p.physical().view().empty()); p.complete_type(b,{8,4},{{p.who(bw,"SP",kind::member),f,0},{p.who(bw,"PV",kind::member),f,4}}); p.define_object(o); auto o2=p.declare_object(p.who(root,"B2",kind::object),b); p.define_object(o2); check(p.declare_object(x,b)==o); check(p.semantic().objects[o2].storage.offset==8); check(p.physical().view().size()==16); std::array<std::byte,4> v{std::byte{1}}; p.initialize(o,0,v); check(p.physical().view()[0]==std::byte{1}); check(p.physical().view()[8]==std::byte{0}); rejects([&]{p.define_object(o);}); rejects([&]{p.declare_object(x,f);}); std::cout<<"V7_G_SHM_CONTRACT_PASS\n"; }
+int main() { dynamic_binding_contract(); concurrent_initialization_contract(); initialization_decision_contract(); construction_scale_contract(); project_source_contract(); binding_contract(); binding_order_contract(); abi_contract(); construction_contract(); project_model p; auto root=p.who(0,"project",kind::project); auto f=p.declare_type(p.who(root,"float",kind::type),type_kind::primitive); p.complete_type(f,{4,4}); auto bw=p.who(root,"BLOCK",kind::type); auto b=p.declare_type(bw,type_kind::structure); auto x=p.who(root,"B1",kind::object); auto o=p.declare_object(x,b); rejects([&]{p.define_object(o);}); check(p.physical().view().empty()); p.complete_type(b,{8,4},{{p.who(bw,"SP",kind::member),f,0},{p.who(bw,"PV",kind::member),f,4}}); p.define_object(o); auto o2=p.declare_object(p.who(root,"B2",kind::object),b); p.define_object(o2); check(p.declare_object(x,b)==o); check(p.semantic().objects[o2].storage.offset==8); check(p.physical().view().size()==16); std::array<std::byte,4> v{std::byte{1}}; p.initialize(o,0,v); check(p.physical().view()[0]==std::byte{1}); check(p.physical().view()[8]==std::byte{0}); rejects([&]{p.define_object(o);}); rejects([&]{p.declare_object(x,f);}); std::cout<<"V7_G_SHM_CONTRACT_PASS\n"; }
