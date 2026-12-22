@@ -35,7 +35,34 @@ void inherited_contract(){
  auto path=std::filesystem::current_path()/"inherited-fixture.h";{std::ofstream f(path);f<<text;}
  source::source_store store;store.load(1,path);std::filesystem::remove(path);store.seal();project_model m;auto scope=m.who(0,"project",kind::project);cw::server::diagnostic_collection d;source::compilation_context c(store,1,1,scope,[](const auto&,auto,bool){return 0u;},d,{});header_parser parser(m,c,store,d);check(parser.parse());check(!d.has_errors());const auto& g=m.semantic();auto& o=g.objects.at(g.object_where.at(g.identity_index.at({scope,g.string_index.at("c"),kind::object})));check(m.physical().view()[o.storage.offset]==std::byte{7});check(m.checked_type(o.type).members.size()==1);
 }
-int main(){inherited_contract();test("struct A {int X;}; struct B {int X;}; struct C:A,B {C(){X=1;} };",false);overrides();disconnected_contract();test("int X=unconnected;",false);test("int& R=nullptr;",false);test("int* P=unconnected;",false);
+void forward_binding_identity_contract() {
+ auto path=std::filesystem::current_path()/"forward-binding-identity.h";
+ {std::ofstream file(path);file<<"int X=99; struct A {int& R=X; int X=7;}; A a;";}
+ source::source_store store;
+ store.load(1,path);
+ std::filesystem::remove(path);
+ store.seal();
+ project_model model;
+ const auto scope=model.who(0,"project",kind::project);
+ cw::server::diagnostic_collection diagnostics;
+ source::compilation_context context(store,1,1,scope,[](const auto&,auto,bool){return 0u;},diagnostics,{});
+ header_parser parser(model,context,store,diagnostics);
+ check(parser.parse() && diagnostics.empty());
+ model.resolve_bindings();
+ const auto& graph=model.semantic();
+ const auto object=graph.object_where.at(graph.find(scope,graph.find_name("a"),kind::object));
+ const auto owner=model.checked_type(graph.objects[object].type).who;
+ const auto target=graph.find(owner,graph.find_name("X"),kind::member);
+ check(target && graph.identities[target].scope==owner);
+ const auto reference=graph.find(owner,graph.find_name("R"),kind::member);
+ check(model.member_binding_target(reference)==target);
+ check(graph.member_where.get(target)==2 && model.member_by_who(target)->offset==8);
+ check(graph.links.size()==1 && graph.links[0].to.object==object && graph.links[0].to.offset==8);
+ uint64_t encoded{};
+ std::memcpy(&encoded,model.physical().view().data()+graph.objects[object].storage.offset,sizeof(encoded));
+ check(encoded==graph.objects[object].storage.offset+9);
+}
+int main(){forward_binding_identity_contract();inherited_contract();test("struct A {int X;}; struct B {int X;}; struct C:A,B {C(){X=1;} };",false);overrides();disconnected_contract();test("int X=unconnected;",false);test("int& R=nullptr;",false);test("int* P=unconnected;",false);
  test("float Sensor1=25; float Sensor2=42; struct FB {float SP=100; float& Input=Sensor1; FB():Input(Sensor1),SP(100){Input=Sensor1; SP=99; SP=100;} }; FB A; struct Local {float PV=7; float& Input=PV; float* Out=&PV;}; struct Unit {Local C[2];}; Unit U; struct Write {float& R; Write(){R=Sensor2;} }; Write W;",true);
  test("int X=10; struct A {int& R=X; A(){R=20;} }; A a;",false);
  test("int X=10; struct A {int& R=X; A(){R=nullptr;} }; A a;",false);

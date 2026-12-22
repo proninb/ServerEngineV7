@@ -11,5 +11,22 @@ int main() {
  bool arrow=false,number=false; for(;;) { auto t=x.next(); if(t.kind==token_kind::end) break; arrow|=t.text=="->"; number|=t.text=="1e-3"; }
  check(arrow&&number&&a.records().size()==1&&a.records()[0].id.value()==2017&&a.records()[0].location.source==1&&b.empty());
  check(x.next().kind==token_kind::end); check(y.next().text=="A");
+ {
+  snapshot input{2,{},std::make_shared<const std::string>(
+   " /* lead */ structish struct A { \"}\"; /* } */ { 1; } }; 1e-3 \"ok\"")};
+  cursor direct(input);
+  check(!direct.match_keyword("struct"));
+  const auto prefix=direct.read_identifier();
+  check(prefix && prefix->text=="structish");
+  check(direct.match_keyword("struct"));
+  const auto name=direct.read_identifier();
+  check(name && name->text=="A");
+  check(direct.match('{') && direct.skip_balanced('{','}') && direct.match(';'));
+  const auto look=direct.peek();
+  const auto number=direct.read_number();
+  check(number && look.text=="1e-3" && number->offset==look.offset);
+  const auto literal=direct.read_literal();
+  check(literal && literal->text=="\"ok\"" && direct.next().kind==token_kind::end);
+ }
  std::cout<<"SOURCE_MANAGER_CONTRACT_PASS\n";
 }

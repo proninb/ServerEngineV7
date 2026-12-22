@@ -3,6 +3,7 @@
 #include <ostream>
 namespace se7::ownership {
 struct counters {
+ uint64_t macro_expansions{};
  uint64_t intern_calls{};
  uint64_t intern_misses{};
  uint64_t identity_calls{};

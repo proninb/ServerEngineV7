@@ -98,6 +98,7 @@ class preprocessor_context {
     }else if(args.size()!=m->params->size())throw std::runtime_error("macro argument count");
    }
    if(!budget--)throw std::runtime_error("macro expansion limit");
+   SE7_COUNT(macro_expansions,1);
    auto param=[&](std::string_view s)->std::optional<size_t>{
     if(m->params){auto p=std::find(m->params->begin(),m->params->end(),s);if(p!=m->params->end())return static_cast<size_t>(p-m->params->begin());}return {};
    };
