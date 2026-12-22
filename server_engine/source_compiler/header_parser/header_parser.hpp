@@ -62,7 +62,11 @@ class header_parser {
  source::token inspect(){
   if(!position())return {source::token_kind::end,0,0,{}};
   auto t=raw->peek();
-  if(t.kind==source::token_kind::invalid)input.invalid();
+  if(t.kind==source::token_kind::invalid){
+   // Lexical diagnostics use the cursor position after the rejected element.
+   raw->next();
+   input.invalid();
+  }
   return t;
  }
  void advance(){
@@ -324,7 +328,30 @@ bindings.push_back({writer.count(),target_who ? std::string{} : std::move(target
  std::string specialization_name(id scope,const std::string& n){auto f=template_find(scope,n);TD context;context.scope=scope;return instance_name(f,resolve_arguments(arguments(f,context),{}));}
  void template_decl(id scope){auto p=provenance();expect("template");expect("<");if(take(">")){record(scope);return;}TD d;d.scope=scope;d.source=p;do{bool type=take("typename")||take("class");if(!type)expect("int");auto n=name();for(auto& v:d.parameters)if(v.first==n)fail("duplicate template parameter",failure::semantic);d.parameters.emplace_back(n,type);}while(take(","));expect(">");expect("struct");if(take("[")){expect("[");expect("cw");expect("::");expect("index");expect("(");d.index_member=name();expect(")");expect("]");expect("]");}d.name=name();if(take(":")){do{take("public");d.bases.push_back(type_expression(d));}while(take(","));}expect("{");while(!take("}")){auto base=type_expression(d);do{TM m;m.type=indirect_expression(base);m.source=provenance();m.name=name();if(take("(")){ordinary_method();break;}while(take("[")){TT t;t.kind=TT::op::array;t.element=std::make_shared<TT>(std::move(m.type));t.count=expression(d);expect("]");m.type=std::move(t);}if(take("=")||is("{")){if(take("{")){expect("}");m.initialization=TM::init::empty;}else if(m.type.kind==TT::op::reference||m.type.kind==TT::op::pointer){m.initialization=TM::init::binding;if(m.type.kind==TT::op::reference){if(!take("unconnected"))m.target=path_name();}else if(!null_pointer_literal()){expect("&");m.target=path_name();}}else if(m.type.kind==TT::op::concrete){m.initialization=TM::init::scalar;m.writes.push_back(scalar(m.type.value,0,scope));}else fail("dependent nonempty initializer unsupported",failure::unsupported);}d.members.push_back(std::move(m));if(!take(",")){expect(";");break;}}while(true);}expect(";");if(!templates.names.emplace(std::make_pair(scope,d.name),static_cast<id>(templates.definitions.size())).second)fail("duplicate template",failure::semantic);templates.definitions.push_back(std::move(d));}
 
- void report(failure k,const char* message){cw::server::diagnostic_location loc{};auto at=last;if(ready&&raw){auto t=raw->peek();at={file,occurrence,t.offset,t.length};}if(binding_error_location.source){auto file=input.file_for_source(binding_error_location.source);if(file){at.file=file;at.source=binding_error_location.source;at.offset=binding_error_location.offset;at.length=0;}}if(at.file){const auto& snap=store.get(at.file);auto f=diagnostics.add_snapshot(snap.path,snap.bytes);loc=diagnostics.locate(f,at.offset,at.length);loc.source=at.source;}cw::server::emit_compiler_failure(diagnostics,operation,k,loc,message);}
+ void report(failure k,const char* message){
+  // Resolve lazy lookahead only on failure. At EOF retain the last consumed
+  // element. A lexical or directive failure takes precedence over grammar.
+  auto at=last;
+  try {
+   auto t=inspect();
+   if(t.kind!=source::token_kind::end)at={file,occurrence,t.offset,t.length};
+  } catch(const std::runtime_error&){
+   if(!diagnostics.has_errors())throw;
+   return;
+  }
+  if(binding_error_location.source){
+   auto origin=input.file_for_source(binding_error_location.source);
+   if(origin)at={origin,binding_error_location.source,binding_error_location.offset,0};
+  }
+  cw::server::diagnostic_location loc{};
+  if(at.file){
+   const auto& snap=store.get(at.file);
+   auto f=diagnostics.add_snapshot(snap.path,snap.bytes);
+   loc=diagnostics.locate(f,at.offset,at.length);
+   loc.source=at.source;
+  }
+  cw::server::emit_compiler_failure(diagnostics,operation,k,loc,message);
+ }
 public:
  header_parser(project_model& m,source::compilation_context& c,const source::source_store& s,cw::server::diagnostic_collection& d,cw::server::operation_id op={},template_resolver* shared=nullptr):model(m),templates(shared?*shared:local_templates),input(c),store(s),diagnostics(d),operation(op){}
  void declarations(id scope,bool nested=false){while(position()){if(nested&&take("}"))return;if(take(";"))continue;if(take("namespace")){auto ns=model.who(scope,name(),kind::scope);while(take("::"))ns=model.who(ns,name(),kind::scope);expect("{");declarations(ns,true);take(";");continue;}if(is("template")){template_decl(scope);continue;}if(is("enum")){enum_decl(scope);continue;}if(is("using")||is("typedef")){alias_decl(scope);continue;}if(!is("struct")&&!is("class")&&!is("union")){objects(scope);continue;}record(scope);}if(nested)fail("unterminated namespace");}

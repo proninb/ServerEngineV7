@@ -57,7 +57,11 @@ class directive_input {
     continue;
    }
    if(!active()){f.raw.next();continue;}
-   require(clean,"invalid lexical element");
+   if(!clean){
+    // skip_space leaves an unterminated comment pending for the lexer.
+    f.raw.next();
+    throw std::runtime_error("invalid lexical element");
+   }
    file=f.data.file;
    source=f.source;
    return &f.raw;
