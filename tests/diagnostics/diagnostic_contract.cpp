@@ -13,7 +13,7 @@ void check(bool value, const char* label) {
 }
 int main() try {
     { diagnostic_collection shared; auto text=std::make_shared<const std::string>("a\r\nb\rc\n"); auto id=shared.add_snapshot("shared.h",text); check(shared.add_snapshot("shared.h",text)==id,"shared identity"); check(shared.sources().find(id)->text==text,"no copy"); check(shared.locate(id,5).line==3,"CRLF and CR"); text.reset(); check(shared.sources().line_text(id,3)=="c","snapshot lifetime"); }
-    check(diagnostic_descriptors.size()==63, "all descriptors registered");
+    check(diagnostic_descriptors.size()==68, "all descriptors registered");
 #define V5_DIAGNOSTIC(symbol, number) \
     check(diagnostics::symbol.id.value()==number && diagnostic_registry.find(diagnostic_id{number}) && \
         diagnostic_registry.find(diagnostic_id{number})->name==diagnostics::symbol.name, #symbol);

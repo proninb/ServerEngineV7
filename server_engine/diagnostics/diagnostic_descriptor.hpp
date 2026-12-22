@@ -389,6 +389,27 @@ inline constexpr diagnostic_descriptor project_semantic_error{
     "Project source semantic construction failed",
 };
 
+inline constexpr diagnostic_descriptor project_pointer_to_reference{
+    diagnostic_id{2040}, diagnostic_domain::parser, diagnostic_severity::error,
+    "project.pointer_to_reference", "Pointer to reference is not allowed",
+};
+inline constexpr diagnostic_descriptor project_incomplete_member{
+    diagnostic_id{2041}, diagnostic_domain::parser, diagnostic_severity::error,
+    "project.incomplete_member", "Member has incomplete type",
+};
+inline constexpr diagnostic_descriptor project_type_redefinition{
+    diagnostic_id{2042}, diagnostic_domain::parser, diagnostic_severity::error,
+    "project.type_redefinition", "Redefinition of TYPE",
+};
+inline constexpr diagnostic_descriptor project_duplicate_base{
+    diagnostic_id{2044}, diagnostic_domain::parser, diagnostic_severity::error,
+    "project.duplicate_base", "Duplicate base class",
+};
+inline constexpr diagnostic_descriptor project_graph_capacity{
+    diagnostic_id{2043}, diagnostic_domain::parser, diagnostic_severity::error,
+    "project.graph_capacity", "G or SHM capacity exceeded",
+};
+
 inline constexpr diagnostic_descriptor project_duplicate_alias{
     diagnostic_id{2035}, diagnostic_domain::parser, diagnostic_severity::warning,
     "project.duplicate_alias", "Type alias is declared more than once with the same type",

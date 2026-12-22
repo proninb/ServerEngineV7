@@ -39,3 +39,47 @@ inline void report(std::ostream& o){o<<"ownership"<<" intern_calls="<<c.intern_c
 #else
 #define SE7_COUNT(k,v) ((void)0)
 #endif
+
+#ifdef SE7_PHASE_PROFILE
+#include <array>
+#include <chrono>
+
+namespace se7::ownership {
+enum class phase { parser, preprocessor, identity, abi, construction, count };
+using clock = std::chrono::steady_clock;
+inline thread_local phase current = phase::count;
+inline thread_local clock::time_point started;
+inline thread_local std::array<clock::duration,static_cast<unsigned>(phase::count)> elapsed{};
+
+class phase_scope {
+    phase previous = current;
+    bool changed;
+public:
+    explicit phase_scope(phase next) : changed(next!=previous) {
+        if (!changed) return;
+        const auto now=clock::now();
+        if (previous!=phase::count) elapsed[static_cast<unsigned>(previous)]+=now-started;
+        current=next;
+        started=now;
+    }
+    ~phase_scope() {
+        if (!changed) return;
+        const auto now=clock::now();
+        elapsed[static_cast<unsigned>(current)]+=now-started;
+        current=previous;
+        started=now;
+    }
+};
+
+inline void report_phases(std::ostream& out) {
+    constexpr std::array names{"parser_other", "preprocessor", "identity", "abi", "construction"};
+    out<<"phase_ms";
+    for (unsigned i=0;i<names.size();++i)
+        out<<" "<<names[i]<<"="<<std::chrono::duration<double,std::milli>(elapsed[i]).count();
+    out<<"\n";
+}
+}
+#define SE7_PHASE(p) ::se7::ownership::phase_scope phase_scope_##__LINE__(::se7::ownership::phase::p)
+#else
+#define SE7_PHASE(p) ((void)0)
+#endif

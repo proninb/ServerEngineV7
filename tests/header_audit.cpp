@@ -62,6 +62,11 @@ int main(int argc,char** argv){try{
  size_t members=0,bindings=0,writes=0; for(const auto& t:g.types)members+=t.members.size(); for(const auto& x:g.default_bindings)bindings+=x.second.size(); for(const auto& x:g.construction_writes)writes+=x.second.size();
  std::cout<<"members="<<members<<" bindings="<<bindings<<" writes="<<writes<<" peak_commit_bytes="<<private_peak()<<'\n';
  std::cout<<"passed_entries="<<passed<<" total_entries="<<entries.size()<<" complete_types="<<complete<<" record_types="<<records<<" objects="<<g.objects.size()-1<<" links="<<g.links.size()<<" shm_bytes="<<model.physical().view().size()<<" parse_ms="<<parse_ms<<" peak_rss_bytes="<<peak()<<'\n';
+#ifdef SE7_OWNERSHIP_AUDIT
  se7::ownership::report(std::cout);
+#endif
+#ifdef SE7_PHASE_PROFILE
+ se7::ownership::report_phases(std::cout);
+#endif
  std::cout<<(passed==entries.size()?"HEADER_AUDIT_PASS_SCOPED":"HEADER_AUDIT_BLOCKED")<<std::endl;return passed==entries.size()?0:2;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 3;}}

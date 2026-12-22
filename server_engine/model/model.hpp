@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 #include "flat_index.hpp"
+#include "source_ref.hpp"
+#include "identity_registry.hpp"
 #include <stdexcept>
 #include <limits>
 #include <span>
@@ -20,11 +22,6 @@
 #include <compare>
 #include <algorithm>
 namespace se7 {
-using id = uint32_t;
-constexpr id none = 0;
-struct source_ref { id source{}; uint32_t offset{}; };
-enum class kind { project, scope, type, object, member, alias, constant, template_definition };
-struct identity { id scope; id name; kind category; auto operator<=>(const identity&) const = default; };
 enum class type_kind { primitive, enumeration, structure, class_type, union_type, array, pointer, reference, void_type };
 struct layout { uint64_t size{}; uint32_t alignment{}; };
 struct member { id who{}, type{}; uint64_t offset{}; source_ref source{}; };
@@ -45,7 +42,6 @@ struct constant { id who{}, type{}; int64_t value{}; source_ref source{}; };
 struct project_node { id who{}, parent{}; };
 struct physical_file { id path{}; };
 struct source_entry { id node{}, file{}, scope{}; };
-struct identity_hash { size_t operator()(const identity& k) const {return mix_key(mix_key(k.scope)^mix_key(k.name+size_t(0x9e3779b9))^mix_key(static_cast<size_t>(k.category)));} };
 using binding_destination = std::pair<id, uint64_t>;
 using binding_order = std::pair<id, uint32_t>;
 struct initialization_apply_result {
@@ -94,7 +90,7 @@ struct binding_state {
   return true;
  }
 };
-struct graph : binding_state {
+struct graph : binding_state, identity_registry {
  std::vector<object_initialization> initializations;
  using initialization_map=std::map<std::tuple<id,uint64_t,id>,id>;
  std::array<initialization_map,64> initialization_index;
@@ -104,8 +100,6 @@ struct graph : binding_state {
  std::vector<source_entry> sources{1};
  flat_index<id,id> file_index, node_index;
  bool source_order_sealed{};
- std::vector<std::string> strings{1}; flat_index<std::string,id> string_index;
- std::vector<identity> identities{1}; flat_index<identity,id,identity_hash> identity_index;
  std::vector<type> types{1}; std::vector<object> objects{1};
  std::vector<std::vector<indirect_step>> indirect_paths{1};
  std::vector<alias> aliases; std::vector<constant> constants;
@@ -120,9 +114,6 @@ struct graph : binding_state {
  flat_index<id,member> indexed_members;
  flat_index<id,std::vector<default_binding>> default_bindings;
  flat_index<id,std::vector<construction_write>> construction_writes;
- id intern(std::string name) { SE7_COUNT(intern_calls,1); if(auto i=string_index.find(name);i!=string_index.end()) return i->second; auto n=next(strings.size()); SE7_COUNT(intern_misses,1);SE7_COUNT(string_growth,strings.size()==strings.capacity());strings.push_back(name); string_index.emplace(std::move(name),n); return n; }
- id identify(id scope,id name,kind k) { SE7_COUNT(identity_calls,1); if(scope>=identities.size() || !name || name>=strings.size()) throw std::invalid_argument("identity"); identity key{scope,name,k}; if(auto i=identity_index.find(key);i!=identity_index.end()) return i->second; auto n=next(identities.size()); SE7_COUNT(identity_misses,1);SE7_COUNT(identity_growth,identities.size()==identities.capacity());identities.push_back(key); identity_index.emplace(key,n); return n; }
- static id next(size_t n) { if(n>std::numeric_limits<id>::max()) throw std::overflow_error("id"); return static_cast<id>(n); }
 };
 class shm_image {
  std::vector<std::byte> bytes;
@@ -149,6 +140,34 @@ public:
  std::optional<member> index_member(id w) const { if(auto i=G.indexed_members.find(w);i!=G.indexed_members.end())return i->second; std::optional<member> result; for(auto b:checked_type(w).bases)if(auto m=index_member(b.type)){if(result)throw std::invalid_argument("ambiguous inherited index member");m->offset+=b.offset;result=*m;}return result; }
  const graph& semantic() const { return G; } const shm_image& physical() const { return SHM; }
  id who(id scope,std::string name,kind k) { return G.identify(scope,G.intern(std::move(name)),k); }
+
+ id find_type(id scope,std::string_view name,bool parents=true) const { SE7_PHASE(identity);
+  const auto key=G.find_name(name);
+  if (!key) return none;
+  for (;;) {
+   const auto who=G.find(scope,key,kind::type);
+   if (const auto where=G.type_where.get(who)) return where;
+   const auto alias_who=G.find(scope,key,kind::alias);
+   if (alias_who)
+    for (const auto& alias:G.aliases)
+     if (alias.who==alias_who) return alias.target;
+   if (!scope || !parents) return none;
+   scope=G.identities.at(scope).scope;
+  }
+ }
+
+ std::optional<constant> find_constant(id scope,std::string_view name) const { SE7_PHASE(identity);
+  const auto key=G.find_name(name);
+  if (!key) return {};
+  for (;;) {
+   const auto who=G.find(scope,key,kind::constant);
+   if (who)
+    for (const auto& value:G.constants)
+     if (value.who==who) return value;
+   if (!scope) return {};
+   scope=G.identities.at(scope).scope;
+  }
+ }
  // Project tree and source occurrences are registered in explicit project order.
  id add_project_node(id parent,std::string name) {
   if(G.source_order_sealed || parent>=G.project_nodes.size() || (!parent && G.project_nodes.size()!=1)) throw std::invalid_argument("project node");
@@ -173,7 +192,7 @@ public:
   if(G.source_order_sealed && s.source>=G.sources.size()) throw std::invalid_argument("source ID");
  }
  id declare_type(id who,type_kind k,source_ref s={}) { validate_source(s); require(who,kind::type); if(auto existing=G.type_where.get(who)) { if(G.types[existing].category!=k) throw std::invalid_argument("type conflict"); return existing; } auto n=graph::next(G.types.size()); SE7_COUNT(type_growth,G.types.size()==G.types.capacity());G.types.push_back({who,k,{},false,{},s,0,0,{},{}}); G.type_where.emplace(who,n); return n; }
- void complete_type(id where,layout a,std::vector<member> members={}) { auto& t=G.types.at(where); if(!where || t.complete || !a.size || !a.alignment || (a.alignment&(a.alignment-1)) || a.size%a.alignment) throw std::invalid_argument("type completion"); for(auto& m:members) { validate_source(m.source); require(m.who,kind::member); auto& mt=G.types.at(m.type); if(!mt.complete || m.offset>a.size || mt.abi.size>a.size-m.offset || m.offset%mt.abi.alignment || a.alignment<mt.abi.alignment) throw std::invalid_argument("member layout"); } t.abi=a; t.members=std::move(members); t.complete=true; }
+ void complete_type(id where,layout a,std::vector<member> members={}) { SE7_PHASE(abi); auto& t=G.types.at(where); if(!where || t.complete || !a.size || !a.alignment || (a.alignment&(a.alignment-1)) || a.size%a.alignment) throw std::invalid_argument("type completion"); for(auto& m:members) { validate_source(m.source); require(m.who,kind::member); auto& mt=G.types.at(m.type); if(!mt.complete || m.offset>a.size || mt.abi.size>a.size-m.offset || m.offset%mt.abi.alignment || a.alignment<mt.abi.alignment) throw std::invalid_argument("member layout"); } t.abi=a; t.members=std::move(members); t.complete=true; }
  // Fixed target ABI: MSVC x64, ordinary non-polymorphic records.
  static uint64_t align_up(uint64_t n,uint32_t a) { if(n>UINT64_MAX-(a-1)) throw std::overflow_error("layout"); return (n+a-1)&~uint64_t(a-1); }
  // Search only the requested name; own declarations hide inherited names.
@@ -209,6 +228,26 @@ public:
   return t.target==target||(t.category==type_kind::pointer&&checked_type(t.target).category==type_kind::void_type&&checked_type(target).category!=type_kind::void_type);
  }
  layout ready(id w) const { const auto& t=checked_type(w); if(!t.complete) throw std::invalid_argument("incomplete ABI"); return t.abi; }
+ id intrinsic(std::string name,layout abi) {
+  const auto type=declare_type(who(0,std::move(name),kind::type),type_kind::primitive);
+  if (!checked_type(type).complete) complete_type(type,abi);
+  return type;
+ }
+ id derive(id target,type_kind category,uint64_t count=0) {
+  const auto key=std::string("@derived:")+std::to_string(static_cast<unsigned>(category))+
+                 ":"+std::to_string(target)+":"+std::to_string(count);
+  const auto type=declare_type(who(0,key,kind::type),category);
+  if (!checked_type(type).complete) {
+   if (category==type_kind::array) complete_array(type,target,count);
+   else complete_indirect(type,target);
+  }
+  return type;
+ }
+ id qualify(id target,uint8_t qualifiers) {
+  if (!qualifiers) return target;
+  const auto key="@qualified:"+std::to_string(target)+":"+std::to_string(qualifiers);
+  return named_representation(who(0,key,kind::type),target,qualifiers);
+ }
  void complete_indirect(id w,id target) { auto k=checked_type(w).category; if(k==type_kind::reference && checked_type(target).category==type_kind::void_type)throw std::invalid_argument("reference to void"); checked_type(target); if(k!=type_kind::pointer && k!=type_kind::reference) throw std::invalid_argument("indirect kind"); complete_type(w,{8,8}); G.types[w].target=target; }
  void complete_array(id w,id element,uint64_t count) { if(checked_type(w).category!=type_kind::array || !count) throw std::invalid_argument("array"); auto a=ready(element); if(count>UINT64_MAX/a.size) throw std::overflow_error("array"); complete_type(w,{a.size*count,a.alignment}); G.types[w].target=element; G.types[w].count=count; }
  void complete_enum(id w,id underlying) { if(checked_type(w).category!=type_kind::enumeration || checked_type(underlying).category!=type_kind::primitive) throw std::invalid_argument("enum"); complete_type(w,ready(underlying)); G.types[w].target=underlying; }
@@ -226,7 +265,7 @@ public:
   void finish(){auto& t=owner.G.types[w];t.abi={align_up(std::max<uint64_t>(size,1),alignment),alignment};t.complete=true;finished=true;}
  };
  private:
- void begin_record(id w,const std::vector<id>& bases,uint64_t& size,uint32_t& alignment) {
+ void begin_record(id w,const std::vector<id>& bases,uint64_t& size,uint32_t& alignment) { SE7_PHASE(abi);
   const auto& t=checked_type(w); auto k=t.category; if(t.complete || (k!=type_kind::structure && k!=type_kind::class_type && k!=type_kind::union_type) || (k==type_kind::union_type && !bases.empty())) throw std::invalid_argument("record kind");
   std::vector<base_member> placed;
   // Scoped MSVC x64 ABI: nonvirtual nonempty bases, or one direct empty base.
@@ -244,7 +283,7 @@ public:
   }
   G.types[w].bases=std::move(placed);
  }
- void append_record_member(id w,member m,uint64_t& size,uint32_t& alignment,std::set<id>& names){
+ void append_record_member(id w,member m,uint64_t& size,uint32_t& alignment,std::set<id>& names){SE7_PHASE(abi);
   const auto& t=checked_type(w);auto k=t.category;
 validate_source(m.source); require(m.who,kind::member); if(G.identities[m.who].scope!=t.who || !names.insert(m.who).second) throw std::invalid_argument("member identity"); auto a=ready(m.type); alignment=std::max(alignment,a.alignment); if(k==type_kind::union_type) { m.offset=0; size=std::max(size,a.size); } else { m.offset=align_up(size,a.alignment); if(a.size>UINT64_MAX-m.offset) throw std::overflow_error("record"); size=m.offset+a.size; }
   SE7_COUNT(member_append,1);SE7_COUNT(member_growth,G.types[w].members.size()==G.types[w].members.capacity());G.types[w].members.push_back(m);
@@ -271,7 +310,7 @@ validate_source(m.source); require(m.who,kind::member); if(G.identities[m.who].s
   if(defaults_locked.contains(w)) throw std::invalid_argument("defaults already used");
   validate_writes(a,writes); t.defaults=std::move(writes);
  }
- void define_object(id where,std::span<const init_write> writes={},std::span<const default_binding> overrides={}) {
+ void define_object(id where,std::span<const init_write> writes={},std::span<const default_binding> overrides={}) { SE7_PHASE(construction);
   SE7_COUNT(object_definitions,1);auto& o=G.objects.at(where); if(!where || o.defined) throw std::invalid_argument("object definition");
   auto a=ready(o.type); validate_writes(a,writes);
   // Collect only type dependencies, not a second semantic model.
