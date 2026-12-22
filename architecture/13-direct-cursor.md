@@ -1,3 +1,5 @@
+> PLC directive contract supersedes any macro expansion description below; see architecture/10-macro-expansion.md.
+
 # Direct Cursor Optimization — Source Manager 07
 
 Source loading uses a size-checked binary block read into one immutable

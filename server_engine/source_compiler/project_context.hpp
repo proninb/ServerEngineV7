@@ -12,7 +12,7 @@ class project_source_compiler {
  uint32_t rank{};
  bool failed{};
 public:
- project_source_compiler(project_model& m,const source::source_store& s,id project_scope):model(m),store(s),scope(project_scope){}
+ project_source_compiler(project_model& m,const source::source_store& s,id project_scope,const std::vector<std::string>& predefined={}):model(m),store(s),scope(project_scope){for(const auto& name:predefined)directives.macros.define(name); }
  bool compile(uint32_t file,source::compilation_context::resolver_type resolver,cw::server::diagnostic_collection& d){
   if(failed||rank==UINT32_MAX)throw std::logic_error("invalid project compiler state");
   source::compilation_context c(store,file,++rank,scope,std::move(resolver),d,{},&directives);

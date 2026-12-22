@@ -1,3 +1,5 @@
+> PLC directive contract supersedes any macro expansion description below; see architecture/10-macro-expansion.md.
+
 # Header Parser
 
 One parser for ordinary and parameterized declarations. Reuse declarator, name lookup, initializer and binding validation. Parse struct/class/union, bases, enums, using/typedef, primitive and nominal types, pointers/references, arrays, qualifiers, object declarations and supported constructor syntax. Distinguish declaration from definition. Preserve source positions. Function declarations and bodies not required for apparatus construction are syntax-validated to the supported contract, not executed. Unsupported active semantic operations must be diagnosed.

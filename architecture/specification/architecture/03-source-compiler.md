@@ -1,3 +1,5 @@
+> PLC directive contract supersedes any macro expansion description below; see architecture/10-macro-expansion.md.
+
 # Source Compiler
 
 ```text
