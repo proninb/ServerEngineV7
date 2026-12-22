@@ -218,7 +218,7 @@ public:
  struct member_match {std::optional<member> value; bool ambiguous{};};
  member_match find_member(id w,id name) const {
   const auto& t=checked_type(w);member_match result;
-  for(const auto& m:t.members)if(G.identities[m.who].name==name){if(result.value)result.ambiguous=true;else result.value=m;}
+  if(const auto* m=member_by_who(G.find(t.who,name,kind::member)))result.value=*m;
   if(result.value)return result;
   for(auto b:t.bases){auto hit=find_member(b.type,name);if(hit.ambiguous)return hit;if(hit.value){if(result.value){result.ambiguous=true;return result;}hit.value->offset+=b.offset;result.value=hit.value;}}
   return result;

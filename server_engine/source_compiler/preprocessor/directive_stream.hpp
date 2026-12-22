@@ -6,7 +6,7 @@
 namespace se7::source {
 // Shared only by entries of one ordered project declaration stream.
 struct directive_state { std::set<uint32_t> once; preprocessor_context macros; uint32_t occurrence{}; std::vector<uint32_t> occurrence_files; };
-class directive_stream {
+class directive_input {
  struct condition { bool parent, taken, active, otherwise{}; };
  struct frame { snapshot data; cursor raw; uint32_t source; std::vector<condition> conditions; frame(snapshot s,uint32_t id):data(std::move(s)),raw(data),source(id){} };
  const source_store& store;
@@ -16,8 +16,7 @@ class directive_stream {
  std::vector<frame> stack;
  directive_state local_state;
  directive_state& state;
- std::optional<source_element> look;
- uint64_t order{}; uint32_t root_order{}; uint64_t emitted{}; bool failed{};
+ bool failed{};
  static std::string trim(std::string_view s) { auto a=s.find_first_not_of(" \t\r\n"); if(a==s.npos)return {}; return std::string(s.substr(a,s.find_last_not_of(" \t\r\n")-a+1)); }
  static std::string word(std::string& s) { s=trim(s); size_t n=0; while(n<s.size()&&((s[n]>='a'&&s[n]<='z')||(s[n]>='A'&&s[n]<='Z')||(s[n]>='0'&&s[n]<='9')||s[n]=='_'))++n; auto w=s.substr(0,n);s.erase(0,n);return w; }
  static void require(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
@@ -41,12 +40,88 @@ class directive_stream {
   if(name=="include"){s=trim(s);require(s.size()>=2,"invalid include");bool angle=s.front()=='<';require((angle&&s.back()=='>')||(s.front()=='"'&&s.back()=='"'),"unsupported include operand");auto id=resolve(stack.back().data,std::string_view(s).substr(1,s.size()-2),angle);require(id!=0,"include not found");push(id);return;}
   if(name=="error")throw std::runtime_error(trim(s));if(name.empty())return;throw std::runtime_error("unsupported directive: "+name);
  }
- source_element pull(){while(!stack.empty()){auto& f=stack.back();auto t=f.raw.next();if(t.kind==token_kind::end){require(f.conditions.empty(),"unterminated conditional");stack.pop_back();continue;}auto& b=*f.data.bytes;auto start=t.offset;if(t.line_start&&t.text=="#"){size_t end=start+1;std::string s;while(end<b.size()){char ch=b[end++];if(ch=='\\'&&end<b.size()&&(b[end]=='\n'||(b[end]=='\r'&&end+1<b.size()&&b[end+1]=='\n'))){if(b[end]=='\r')++end;++end;continue;}if(ch=='\n')break;s+=ch;}f.raw.resume_after_directive(static_cast<uint32_t>(end));directive(s);continue;}if(!active())continue;require(t.kind!=token_kind::invalid,"invalid lexical element");return source_element::raw(t,f.data.file,f.source,++order);}return {};}
- source_element read(){SE7_PHASE(preprocessor);if(failed)return {};try{auto t=pull(); if(t.kind!=token_kind::end){require(emitted<UINT32_MAX,"source order overflow");t.order=(uint64_t(root_order)<<32)|++emitted;} return t;}catch(const std::exception& e){failed=true;if(!stack.empty()){auto& f=stack.back();auto id=diagnostics.add_snapshot(f.data.path,f.data.bytes);auto loc=diagnostics.locate(id,f.raw.offset(),0);loc.source=f.source;cw::server::emit_compiler_failure(diagnostics,operation,cw::server::compiler_failure_kind::preprocessing,loc,e.what());}throw;}}
+ // Return the active file cursor without consuming a grammar element.
+ cursor* seek(uint32_t& file,uint32_t& source){
+  while(!stack.empty()){
+   auto& f=stack.back();
+   const auto& b=*f.data.bytes;
+   const bool clean=f.raw.skip_space();
+   auto start=f.raw.offset();
+   if(start==b.size()){
+    require(f.conditions.empty(),"unterminated conditional");
+    stack.pop_back();
+    continue;
+   }
+   if(clean && f.raw.boundary()){
+    size_t end=start+1;std::string s;while(end<b.size()){char ch=b[end++];if(ch=='\\'&&end<b.size()&&(b[end]=='\n'||(b[end]=='\r'&&end+1<b.size()&&b[end+1]=='\n'))){if(b[end]=='\r')++end;++end;continue;}if(ch=='\n')break;s+=ch;}f.raw.resume_after_directive(static_cast<uint32_t>(end));directive(s);
+    continue;
+   }
+   if(!active()){f.raw.next();continue;}
+   require(clean,"invalid lexical element");
+   file=f.data.file;
+   source=f.source;
+   return &f.raw;
+  }
+  file=source=0;
+  return nullptr;
+ }
 public:
- directive_stream(const source_store& s,uint32_t root,decltype(resolve) resolver,cw::server::diagnostic_collection& d,cw::server::operation_id op,uint32_t project_order=0,directive_state* shared=nullptr):store(s),resolve(std::move(resolver)),diagnostics(d),operation(op),state(shared?*shared:local_state),root_order(project_order){push(root); }
+ directive_input(const source_store& s,uint32_t root,decltype(resolve) resolver,
+                 cw::server::diagnostic_collection& d,cw::server::operation_id op,
+                 directive_state* shared=nullptr)
+  :store(s),resolve(std::move(resolver)),diagnostics(d),operation(op),state(shared?*shared:local_state){push(root);}
+
+ void report(const char* message){
+   failed=true;
+   if(!stack.empty()){
+    auto& f=stack.back();
+    auto id=diagnostics.add_snapshot(f.data.path,f.data.bytes);
+    auto loc=diagnostics.locate(id,f.raw.offset(),0);
+    loc.source=f.source;
+    cw::server::emit_compiler_failure(diagnostics,operation,cw::server::compiler_failure_kind::preprocessing,loc,message);
+   }
+ }
+ cursor* enter(uint32_t& file,uint32_t& source){
+  SE7_PHASE(preprocessor);
+  if(failed)return nullptr;
+  try{return seek(file,source);}
+  catch(const std::exception& e){report(e.what());throw;}
+ }
+ [[noreturn]] void invalid(){
+  report("invalid lexical element");
+  throw std::runtime_error("invalid lexical element");
+ }
+ token next_token(uint32_t& file,uint32_t& source){
+  auto* raw=enter(file,source);
+  if(!raw)return {token_kind::end,0,0,{}};
+  auto t=raw->next();
+  if(t.kind==token_kind::invalid)invalid();
+  return t;
+ }
  uint32_t file_for_source(uint32_t n) const {return n && n<=state.occurrence_files.size()?state.occurrence_files[n-1]:0;}
- source_element next(){if(look){auto t=std::move(*look);look.reset();return t;}return read();}
+};
+
+// Token transport is retained for consumers of the public stream API.
+class directive_stream {
+ directive_input input;
+ std::optional<source_element> look;
+ uint32_t root_order;
+ uint64_t emitted{};
+ source_element read() {
+  uint32_t file,source;
+  const auto value=input.next_token(file,source);
+  if(value.kind==token_kind::end)return {};
+  if(emitted==UINT32_MAX)throw std::runtime_error("source order overflow");
+  return source_element::raw(value,file,source,(uint64_t(root_order)<<32)|++emitted);
+ }
+public:
+ directive_stream(const source_store& s,uint32_t root,
+     std::function<uint32_t(const snapshot&,std::string_view,bool)> resolver,
+     cw::server::diagnostic_collection& d,cw::server::operation_id op,
+     uint32_t project_order=0,directive_state* shared=nullptr)
+  :input(s,root,std::move(resolver),d,op,shared),root_order(project_order){}
+ uint32_t file_for_source(uint32_t n) const {return input.file_for_source(n);}
+ source_element next(){if(look){auto t=*look;look.reset();return t;}return read();}
  const source_element& peek(){if(!look)look=read();return *look;}
 };
 }

@@ -161,6 +161,43 @@ public:
         return true;
     }
 
+    // At a grammar boundary, after skip_space(). Keep maximal munch for
+    // operators (e.g. & vs &&) and keyword boundaries (int vs integer).
+    bool boundary() const noexcept {
+        return current_==end_ || (first_ && *current_=='#' &&
+            (end_-current_==1 || current_[1]!='#'));
+    }
+
+    char leading() const noexcept {return current_==end_ ? 0 : *current_;}
+    bool at_identifier() const noexcept {return alpha(leading());}
+
+    bool accepts(std::string_view spelling) const noexcept {
+        if(current_==end_ || spelling.empty() || *current_!=spelling.front()) return false;
+        if(alpha(*current_)) {
+            const auto size=spelling.size();
+            return size<=static_cast<size_t>(end_-current_) &&
+                std::string_view(current_,size)==spelling &&
+                (current_+size==end_ || !identifier_char(current_[size]));
+        }
+        switch(*current_) {
+        case '{': case '}': case '[': case ']': case '(': case ')':
+        case ';': case ',': return spelling.size()==1;
+        default:
+            if(starts_number())return peek().text==spelling;
+            cursor probe(*this,borrowed{});
+            ++probe.current_;
+            return probe.punctuation(*current_) &&
+                std::string_view(current_,static_cast<size_t>(probe.current_-current_))==spelling;
+        }
+    }
+
+    bool consume(std::string_view spelling) noexcept {
+        if(!accepts(spelling)) return false;
+        current_+=spelling.size();
+        first_=false;
+        return true;
+    }
+
     bool match(char c) noexcept {
         if (!skip_space() || !take_raw(c)) return false;
         first_=false;
